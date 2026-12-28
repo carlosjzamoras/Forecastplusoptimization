@@ -397,6 +397,24 @@ python -m src.plan --cap S2=300 --budget 1200
 The first command shows the current plan, including the spend with each supplier. Look there
 for a cap that makes a difference: the budget for the whole order is about $1,500.
 
+### Results
+
+Real M5 data, the order for the week from 2016-05-15, with spend at S2 capped at $300:
+
+| | Before | After | Change |
+| --- | --- | --- | --- |
+| Spend with S1 | $447.10 | $650.76 | +$203.66 |
+| Spend with S2 | $684.28 | $300.00 | -$384.28 |
+| Spend with S3 | $368.02 | $548.59 | +$180.57 |
+| Total spend, limit $1,499.40 | $1,499.40 | $1,499.35 | -$0.05 |
+| Total units, limit 963 | 962 | 962 | 0 |
+| Planned cost (an estimate) | $362.61 | $506.58 | +$143.97 |
+
+The budget was already used up, so the money taken from S2 moves to S1 and S3, and 91 of
+100 orders change. Planned cost is the expected shortage and holding cost, not the spend. It
+rises by 40% because S2's items run short more often, and the extra units from the other
+suppliers are worth less. This run used the cap as an option, without the LLM.
+
 ### The week being planned
 
 By default it is the last forecast date (`--date` picks another). The optimizer is replayed up
