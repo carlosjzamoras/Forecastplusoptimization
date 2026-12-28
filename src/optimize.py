@@ -1,8 +1,8 @@
 """Choose whole-unit weekly orders that minimize expected cost, using HiGHS.
 
 For each item, the model weighs running short against having stock left over,
-across demand scenarios built from the q50, q80, q95 and tail forecasts. Spend and
-total units can be capped.
+across demand scenarios built from the q50, q80, q95 and tail forecasts. Total spend,
+total units and the spend with each supplier can be capped.
 """
 
 from dataclasses import dataclass
@@ -118,18 +118,30 @@ def expected_costs(orders, stock, costs, demand):
     )
 
 
-def optimize_orders(stock, costs, demand, budget=None, capacity=None):
+def optimize_orders(
+    stock, costs, demand, budget=None, capacity=None, supplier=None, supplier_caps=None
+):
     """Return the orders with the lowest expected cost within the limits.
 
     `stock`, `costs` and `demand` have one row per item, in the same order.
     `budget` caps the total spend in dollars and `capacity` caps the total units.
-    None means no cap.
+    None means no cap. `supplier` names each item's supplier, and `supplier_caps` maps
+    a supplier to the most dollars to spend with it.
     """
+    supplier_caps = supplier_caps or {}
     if not stock.index.equals(costs.index) or not stock.index.equals(demand.index):
         raise ValueError("stock, costs and demand must list the same items")
     if any(table.isna().any(axis=None) for table in (stock, costs, demand)):
         raise ValueError("stock, costs and demand can't have missing values")
-    for name, limit in {"budget": budget, "capacity": capacity}.items():
+    if supplier_caps:
+        if supplier is None or not supplier.index.equals(stock.index):
+            raise ValueError("supplier must list the same items as stock")
+        unknown = sorted(set(supplier_caps) - set(supplier))
+        if unknown:
+            raise ValueError(f"No items from supplier {', '.join(unknown)}")
+    limits = {"budget": budget, "capacity": capacity}
+    limits |= {f"cap for {name}": cap for name, cap in supplier_caps.items()}
+    for name, limit in limits.items():
         if limit is not None and not limit >= 0:
             raise ValueError(f"{name} must be zero or more, got {limit}")
 
@@ -158,6 +170,13 @@ def optimize_orders(stock, costs, demand, budget=None, capacity=None):
         h.addConstr(spend <= float(budget))
     if capacity is not None:
         h.addConstr(h.qsum(order) <= float(capacity))
+    for name, cap in supplier_caps.items():
+        spend = h.qsum(
+            cost * units
+            for cost, units, source in zip(costs["unit_cost"], order, supplier)
+            if source == name
+        )
+        h.addConstr(spend <= float(cap))
     h.minimize()
 
     status = h.modelStatusToString(h.getModelStatus())
