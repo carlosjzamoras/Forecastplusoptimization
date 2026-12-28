@@ -6,7 +6,7 @@ order quantities. So far the repo contains the data step.
 ## Setup
 
 Needs Python 3.12 or 3.13. On macOS 11, use 3.12, because PyArrow has no 3.13
-build for it.
+build for it. The install then picks PyArrow 16.0.0, the last version that works there.
 
 ```
 python3 -m venv .venv
