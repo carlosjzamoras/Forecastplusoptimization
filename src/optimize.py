@@ -72,12 +72,15 @@ def demand_scenarios(forecasts, n=N_SCENARIOS):
     return pd.DataFrame(np.floor(demand + 0.5), index=forecasts.index)
 
 
-def expected_cost(orders, stock, costs, demand):
-    """Return the total shortage and holding cost, averaged over the scenarios."""
+def expected_costs(orders, stock, costs, demand):
+    """Return the total shortage cost and holding cost, averaged over the scenarios."""
     gap = demand.sub(stock + orders, axis=0)
     short = gap.clip(lower=0).mean(axis=1)
     left = (-gap).clip(lower=0).mean(axis=1)
-    return float((costs["short_cost"] * short + costs["hold_cost"] * left).sum())
+    return (
+        float((costs["short_cost"] * short).sum()),
+        float((costs["hold_cost"] * left).sum()),
+    )
 
 
 def optimize_orders(stock, costs, demand, budget=None, capacity=None):
@@ -127,4 +130,4 @@ def optimize_orders(stock, costs, demand, budget=None, capacity=None):
         raise RuntimeError(f"HiGHS stopped without an optimal order: {status}")
     values = np.array(h.getSolution().col_value)[[x.index for x in order]]
     orders = pd.Series(values.round().astype(int), index=stock.index, name="order")
-    return Solution(orders, expected_cost(orders, stock, costs, demand), status)
+    return Solution(orders, sum(expected_costs(orders, stock, costs, demand)), status)

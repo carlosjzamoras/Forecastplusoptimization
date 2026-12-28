@@ -20,7 +20,7 @@ from src.optimize import (
     COST_SHARE,
     HOLD_RATE,
     demand_scenarios,
-    expected_cost,
+    expected_costs,
     item_costs,
     optimize_orders,
     target_probability,
@@ -136,6 +136,9 @@ def run(clean, forecasts, cost_share=COST_SHARE, hold_rate=HOLD_RATE, seed=0):
                     orders = fit_to_limits(wanted, costs["unit_cost"], budget, capacity)
                 check_orders(orders, costs["unit_cost"], budget, capacity)
 
+                planned_short, planned_hold = expected_costs(
+                    orders, on_hand, costs, demand
+                )
                 gap = week["actual"] - on_hand - orders
                 short, left = gap.clip(lower=0), (-gap).clip(lower=0)
                 rows.append(
@@ -154,8 +157,9 @@ def run(clean, forecasts, cost_share=COST_SHARE, hold_rate=HOLD_RATE, seed=0):
                             "hold_cost": left * costs["hold_cost"],
                             "budget": budget,
                             "capacity": capacity,
-                            # The same for every item, because it's a weekly total.
-                            "planned_cost": expected_cost(orders, on_hand, costs, demand),
+                            # Weekly totals, so they are the same for every item.
+                            "planned_short_cost": planned_short,
+                            "planned_hold_cost": planned_hold,
                         }
                     ).rename_axis("item_id")
                 )
@@ -170,8 +174,8 @@ def weekly_totals(results):
     keys = ["limits", "policy", "forecast_date"]
     sums = ["order", "spend", "actual", "short", "short_cost", "hold_cost", "cost"]
     weekly = results.groupby(keys, sort=False)[sums].sum()
-    same = results.groupby(keys, sort=False)[["budget", "capacity", "planned_cost"]]
-    return weekly.join(same.first())
+    same = ["budget", "capacity", "planned_short_cost", "planned_hold_cost"]
+    return weekly.join(results.groupby(keys, sort=False)[same].first())
 
 
 def summarize(results):
@@ -179,7 +183,14 @@ def summarize(results):
     weekly = weekly_totals(results)
     by = ["limits", "policy"]
     table = weekly.groupby(by, sort=False)[
-        ["spend", "short_cost", "hold_cost", "cost", "planned_cost"]
+        [
+            "spend",
+            "short_cost",
+            "hold_cost",
+            "cost",
+            "planned_short_cost",
+            "planned_hold_cost",
+        ]
     ].mean()
     table["vs rule"] = table["cost"] / table["cost"].xs(RULE, level="policy") - 1
     total = weekly.groupby(by, sort=False)[["short", "actual"]].sum()
@@ -205,6 +216,7 @@ def report(results):
         if pd.notna(budget):
             title += f": ${budget:,.2f} and {capacity:,.0f} units a week"
         cost = weeks["cost"].unstack("policy")
+        ours = part.loc[OPTIMIZER]
         better = (cost[OPTIMIZER] < cost[RULE]).sum()
         lines += [
             "",
@@ -216,8 +228,9 @@ def report(results):
                 formatters={"vs rule": "{:+.1%}".format, "filled": percent},
             ),
             f"The optimizer costs less than the rule in {better} of {len(dates)} weeks. "
-            f"It expected ${part.loc[OPTIMIZER, 'planned_cost']:,.2f} a week and "
-            f"got ${part.loc[OPTIMIZER, 'cost']:,.2f}.",
+            f"It expected ${ours['planned_short_cost']:,.2f} of shortage and "
+            f"${ours['planned_hold_cost']:,.2f} of holding cost a week, and got "
+            f"${ours['short_cost']:,.2f} and ${ours['hold_cost']:,.2f}.",
         ]
     return "\n".join(lines)
 

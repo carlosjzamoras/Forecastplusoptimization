@@ -6,7 +6,7 @@ import pytest
 
 from src.optimize import (
     demand_scenarios,
-    expected_cost,
+    expected_costs,
     item_costs,
     optimize_orders,
     target_probability,
@@ -104,7 +104,7 @@ def test_with_limits_nothing_cheaper_exists(seed):
     capacity = int(0.7 * free.sum())
     solution = optimize_orders(stock, costs, demand, budget, capacity)
     cheapest = min(
-        expected_cost(pd.Series(orders, index=stock.index), stock, costs, demand)
+        sum(expected_costs(pd.Series(orders, index=stock.index), stock, costs, demand))
         for orders in product(*(range(n + 1) for n in free))
         if sum(orders) <= capacity and np.dot(orders, costs["unit_cost"]) <= budget
     )
@@ -123,6 +123,14 @@ def test_a_tighter_limit_never_lowers_the_expected_cost():
 def test_nothing_is_ordered_when_stock_is_high():
     stock, costs, demand = problem(0, 5)
     assert (optimize_orders(stock + 1000, costs, demand).orders == 0).all()
+
+
+def test_expected_costs_by_hand():
+    costs = item_costs(pd.Series({"a": 10.0}))
+    demand = pd.DataFrame([[0.0, 4.0]], index=["a"])
+    one = pd.Series({"a": 1})
+    # With 2 units, half the time 2 are left at 1.50 and half the time 2 are short at 4.
+    assert expected_costs(one, one, costs, demand) == pytest.approx((4.0, 1.5))
 
 
 def test_bad_inputs_are_an_error():

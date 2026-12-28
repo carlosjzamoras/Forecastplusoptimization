@@ -196,6 +196,45 @@ The gap between the first two is what the forecast adds. The gap between the las
 the optimizer adds, so with no limits they are the same. The comparison is printed for three
 sets of limits, and every order is written to `data/orders.parquet`.
 
+### Results
+
+Real M5 data, the same 100 items and 8 weeks as above. Figures are average dollars per week,
+and "filled" is the share of units sold that the stock covered.
+
+At the default holding cost, 25% of unit cost per week:
+
+| Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
+| --- | --- | --- | --- | --- | --- | --- |
+| None | 295.37 | 274.49 | 274.49 | -7.1% | 7 of 8 | 92.7% / 91.3% |
+| 100%: $1,874 and 1,203 units | 292.93 | 273.12 | 273.84 | -6.5% | 6 of 8 | 92.3% / 90.6% |
+| 80%: $1,499 and 963 units | 349.75 | 358.63 | 331.17 | -5.3% | 7 of 8 | 79.8% / 78.9% |
+
+At a holding cost of 5% (`--hold-rate 0.05`):
+
+| Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
+| --- | --- | --- | --- | --- | --- | --- |
+| None | 114.30 | 112.23 | 112.23 | -1.8% | 5 of 8 | 98.1% / 97.0% |
+| 100% | 127.50 | 124.86 | 115.71 | -9.2% | 7 of 8 | 94.6% / 94.4% |
+| 80% | 290.46 | 293.33 | 261.04 | -10.1% | 8 of 8 | 79.5% / 79.8% |
+
+The optimizer costs less than the rule in all six cases, but the reason changes:
+
+- **Without tight limits, the savings come from the forecast.** With no limits the optimizer
+  gives the same orders as the forecast alone. At the 100% limits with 25% holding it costs
+  $0.72 a week more than the forecast alone, which is too small to mean much over 8 weeks.
+- **With tight limits, the savings come from the optimizer.** At the 80% limits the forecast
+  alone costs more than the rule, by 2.5% at 25% holding and 1.0% at 5%. Choosing which
+  orders to cut, instead of cutting all of them equally, more than makes up for that.
+- **Cheaper doesn't mean fuller shelves.** The optimizer fills slightly less demand than the
+  rule in five of the six cases. It saves by holding less stock or by running short on items
+  with a lower margin.
+- **Costs came in above what the optimizer expected.** At 25% holding the gap was small: $274
+  against $261 with no limits. At 5% holding it was $112 against $77. The cause isn't
+  confirmed. One suspect is the 0.95 forecast, which sales exceeded more often than they
+  should, because a 5% holding cost makes orders depend on it more.
+
+Eight weeks and one random starting stock is a short test, so treat small differences as noise.
+
 ### The model
 
 For each item, `order` is a whole number, zero or more. Demand has 20 equally likely
