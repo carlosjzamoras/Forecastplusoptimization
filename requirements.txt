@@ -6,3 +6,7 @@ pandas>=3.0,<4
 # Later versions need macOS 12, so macOS 11 gets 16.0.0.
 pyarrow>=16.0.0,!=16.1.0,!=17.0.0
 pytest>=9,<10
+lightgbm>=4.6,<5
+mlflow>=3.10,<4
+# protobuf comes with MLflow. Version 7 is compiled for macOS 12, so stay on 6.
+protobuf<7
