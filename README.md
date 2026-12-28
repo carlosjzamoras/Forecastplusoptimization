@@ -66,6 +66,34 @@ Two measures are reported at the 0.5, 0.8 and 0.95 quantiles:
 - **Coverage** is how often actual sales were at or below the forecast. It should be
   close to the quantile, so about 95% at 0.95.
 
+### Baseline scores
+
+M5 store CA_1, 100 items, 8 forecast dates from 2016-03-27 to 2016-05-15. Items sold
+12.83 units a week on average, and 12% of item-weeks had no sales.
+
+| | Average only | Average + past errors |
+| --- | --- | --- |
+| Pinball loss, 0.5 | 2.209 | 2.248 |
+| Pinball loss, 0.8 | 2.325 | 1.780 |
+| Pinball loss, 0.95 | 2.383 | 0.791 |
+| **Pinball loss, mean** | **2.306** | **1.606** |
+| Coverage, 0.5 | 0.550 | 0.515 |
+| Coverage, 0.8 | 0.550 | 0.792 |
+| Coverage, 0.95 | 0.550 | 0.932 |
+
+Adding the range cuts mean pinball loss by 30%. It doesn't help at the 0.5 quantile,
+where the plain average is slightly better. By department, for average + past errors:
+
+| Department | Units per week | Mean pinball loss | Coverage, 0.95 |
+| --- | --- | --- | --- |
+| FOODS_1 | 14.964 | 2.583 | 0.929 |
+| FOODS_2 | 7.952 | 1.002 | 0.952 |
+| FOODS_3 | 24.639 | 2.558 | 0.954 |
+| HOBBIES_1 | 11.223 | 1.677 | 0.938 |
+| HOBBIES_2 | 2.550 | 0.558 | 0.925 |
+| HOUSEHOLD_1 | 11.090 | 1.465 | 0.903 |
+| HOUSEHOLD_2 | 2.508 | 0.490 | 0.914 |
+
 ## Tests
 
 ```
