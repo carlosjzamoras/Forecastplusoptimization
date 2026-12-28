@@ -199,8 +199,9 @@ forecast, and the forecast's own range. The one with the lowest 0.95 pinball los
 
 The run prints coverage and loss before and after, and how many units per item and week the
 order model planned for above the 0.95 forecast against how many there were. In
-`data/forecasts.parquet`, `q95` and `tail` are the calibrated values, and `q95_raw` and
-`tail_raw` are the ones without the shift. The 0.5 and 0.8 forecasts don't change.
+`data/forecasts.parquet`, `q95` and `tail` are the calibrated values. The 0.5 and 0.8 forecasts
+don't change. `data/past_forecasts.parquet` has the same columns for the 39 weeks before the
+holdout, each calibrated on the weeks before it, so that later steps can be judged there.
 
 Real M5 data, the same 100 items. The square root of the forecast was chosen, at a loss of
 0.812 against 0.814 and 0.818 for the other two:
@@ -237,73 +238,95 @@ The gap between the first two is what the forecast adds. The gap between the las
 the optimizer adds, so with no limits they are the same. The comparison is printed for three
 sets of limits, and every order is written to `data/orders.parquet`.
 
-A second table shows the optimizer with neither correction to the high end of demand, with
-the measured tail only, with the calibrated 0.95 forecast only, and with both. The main
-comparison uses both. The run takes a few minutes, because it solves all four versions.
+The run also compares planned with real cost for two ways to fill in demand between the
+forecasts: the curve that the order model uses, and the straight lines it used before. This is
+done on the 39 weeks before the holdout first, where only "forecast only" is replayed because
+it needs no solver, and then for the optimizer on the holdout.
 
 ### Results
 
-With the high forecasts calibrated. Real M5 data, the same 100 items and 8 weeks as above. Figures are average dollars per week,
-and "filled" is the share of units sold that the stock covered.
+Real M5 data, the same 100 items and 8 weeks as above.
+Figures are average dollars per week, and "filled" is the share of units sold that the stock
+covered.
 
 At the default holding cost, 25% of unit cost per week:
 
 | Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
 | --- | --- | --- | --- | --- | --- | --- |
-| None | 295.37 | 274.49 | 274.49 | -7.1% | 7 of 8 | 92.7% / 91.3% |
-| 100%: $1,874 and 1,203 units | 292.93 | 273.12 | 273.84 | -6.5% | 6 of 8 | 92.3% / 90.6% |
-| 80%: $1,499 and 963 units | 349.75 | 358.63 | 330.97 | -5.4% | 7 of 8 | 79.8% / 78.9% |
+| None | 295.37 | 272.06 | 272.06 | -7.9% | 7 of 8 | 92.7% / 90.8% |
+| 100%: $1,874 and 1,203 units | 292.93 | 270.71 | 272.06 | -7.1% | 6 of 8 | 92.3% / 90.2% |
+| 80%: $1,499 and 963 units | 349.75 | 359.52 | 329.88 | -5.7% | 7 of 8 | 79.8% / 78.7% |
 
 At a holding cost of 5% (`--hold-rate 0.05`):
 
 | Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
 | --- | --- | --- | --- | --- | --- | --- |
-| None | 114.30 | 111.34 | 111.34 | -2.6% | 5 of 8 | 98.1% / 97.7% |
-| 100% | 127.50 | 126.05 | 115.81 | -9.2% | 7 of 8 | 94.6% / 94.2% |
-| 80% | 290.46 | 293.48 | 260.49 | -10.3% | 8 of 8 | 79.5% / 79.8% |
+| None | 114.30 | 110.22 | 110.22 | -3.6% | 5 of 8 | 98.1% / 97.3% |
+| 100% | 127.50 | 123.12 | 116.17 | -8.9% | 7 of 8 | 94.6% / 94.2% |
+| 80% | 290.46 | 291.02 | 259.79 | -10.6% | 8 of 8 | 79.5% / 79.9% |
 
 The optimizer costs less than the rule in all six cases, but the reason changes:
 
 - **Without tight limits, the savings come from the forecast.** With no limits the optimizer
   gives the same orders as the forecast alone. At the 100% limits with 25% holding it costs
-  $0.72 a week more than the forecast alone, which is too small to mean much over 8 weeks.
+  $1.35 a week more than the forecast alone, which is too small to mean much over 8 weeks.
 - **With tight limits, the savings come from the optimizer.** At the 80% limits the forecast
-  alone costs more than the rule, by 2.5% at 25% holding and 1.0% at 5%. Choosing which
+  alone costs more than the rule, by 2.8% at 25% holding and 0.2% at 5%. Choosing which
   orders to cut, instead of cutting all of them equally, more than makes up for that.
 - **Cheaper doesn't mean fuller shelves.** The optimizer fills slightly less demand than the
   rule in five of the six cases. It saves by holding less stock or by running short on items
   with a lower margin.
-- **Calibration barely changed the real costs.** The largest change is $0.89 a week, at 5%
+- **Calibration barely changed the real costs.** Measured before the curve was added, the
+  largest change is $0.89 a week, at 5%
   holding with no limits, where shortage fell from $44.59 to $33.59 and holding cost rose by
   about as much. At 25% holding with no limits, the orders are identical.
 
 #### Planned against real cost
 
-The optimizer's planned cost, before and after both corrections to the high end of demand, in
-dollars per week:
+How far the optimizer's planned cost was from the real one on the 8 holdout weeks, at each of
+the three stages the scenarios went through:
 
-| Holding | Limits | Planned, before | Real, before | Planned, after | Real, after | Gap, before / after |
-| --- | --- | --- | --- | --- | --- | --- |
-| 25% | None | 260.76 | 274.49 | 318.13 | 274.49 | -5% / +16% |
-| 25% | 100% | 261.26 | 273.84 | 318.66 | 273.84 | -5% / +16% |
-| 25% | 80% | 328.43 | 331.17 | 386.02 | 330.97 | -1% / +17% |
-| 5% | None | 76.89 | 112.23 | 119.71 | 111.34 | -31% / +8% |
-| 5% | 100% | 85.83 | 115.71 | 137.65 | 115.81 | -26% / +19% |
-| 5% | 80% | 245.44 | 261.04 | 299.74 | 260.49 | -6% / +15% |
+| Holding | Limits | No spikes, straight lines | Spikes, straight lines | Spikes, curve |
+| --- | --- | --- | --- | --- |
+| 25% | None | -5% | +16% | +7% |
+| 25% | 100% | -5% | +16% | +7% |
+| 25% | 80% | -1% | +17% | +8% |
+| 5% | None | -31% | +8% | +5% |
+| 5% | 100% | -26% | +19% | +10% |
+| 5% | 80% | -6% | +15% | +9% |
 
-The plan was too low and is now too high. It is much closer at 5% holding with no limits, and
-further off in the cases that looked accurate before. Those looked accurate because two errors
-cancelled out:
+The first stage looks accurate at 25% holding only because two errors cancelled out:
 
-- **Spikes were left out**, which made the plan too low. That is now fixed.
-- **Demand between the forecasts is filled in with straight lines**, and mirrored below the
+- **Spikes were left out**, which made the plan too low. Calibration fixed that.
+- **Demand between the forecasts was filled in with straight lines**, and mirrored below the
   median. Real demand is bunched low with a long upper tail, so straight lines put too much of
   it far from the middle. In a simulation with perfectly known demand, this alone makes the
-  plan about 10% too high at 25% holding, and up to 3% too high at 5%.
+  plan about 10% too high at 25% holding, and up to 3% too high at 5%. The curve brings both
+  within 2%.
 
-The rest is consistent with chance: in the same simulation, 8 weeks of shortage cost vary by
-13% at 25% holding and 30% at 5%. Until the fill-in is improved, treat planned costs as
-roughly 10% to 20% too high. Real costs and the comparison with the rule don't use them.
+The curve was chosen on the 39 weeks before the holdout, where its planned cost is closer to
+the real one in all six cases. This check replays "forecast only", not the optimizer, because
+that needs no solver. Dollars per week:
+
+| Holding | Limits | Straight lines, planned / real | Gap | Curve, planned / real | Gap |
+| --- | --- | --- | --- | --- | --- |
+| 25% | None | 340.12 / 314.09 | +8.3% | 313.27 / 312.70 | +0.2% |
+| 25% | 100% | 340.45 / 313.92 | +8.5% | 313.67 / 313.05 | +0.2% |
+| 25% | 80% | 387.23 / 351.36 | +10.2% | 357.34 / 349.93 | +2.1% |
+| 5% | None | 123.38 / 116.39 | +6.0% | 119.27 / 114.83 | +3.9% |
+| 5% | 100% | 134.26 / 119.48 | +12.4% | 127.25 / 118.08 | +7.8% |
+| 5% | 80% | 271.55 / 239.50 | +13.4% | 256.21 / 237.75 | +7.8% |
+
+The curve orders slightly less, and its real cost is also slightly lower in all six cases here
+and in five of six on the holdout, by at most $2.43 a week.
+
+What remains:
+
+- **Planned costs still run high**, by 5% to 10% on the holdout. Nearly all of that is planned
+  shortage. In the simulation, 8 weeks of shortage cost vary by 13% at 25% holding and 30% at
+  5%, so the holdout alone can't tell it from chance. The 39 weeks lean the same way.
+- **The +0.2% is partly luck.** At 25% holding with no limits, planned shortage is 9% too high
+  and planned holding cost 6% too low, and the two nearly cancel.
 
 Eight weeks and one random starting stock is a short test, so treat small differences as noise.
 
@@ -380,9 +403,12 @@ The tests use a small synthetic dataset in the M5 format, generated by
   default costs that is 73%. A holding cost of 5% a week instead of 25% makes it 93%.
 - **Demand has 20 scenarios, not just the three forecasts.** With only q50, q80 and q95 as
   scenarios, the best order at the default costs is exactly q80 for every item, and weeks
-  with sales below the median are never considered. Straight lines between the quantiles fix
-  both. Below the median, the spread is assumed to mirror the one above it. Above q95, the
-  largest scenario is the measured tail.
+  with sales below the median are never considered. A curve through the quantiles fixes both.
+- **The curve assumes the square root of demand is normally distributed.** That gives the long
+  upper end that sales counts have, with no extra settings to tune. The spread below the
+  median mirrors the one above it, also in square roots. Above q95, the largest scenario is
+  the measured tail. The curve can only be as good as the forecasts it passes through: if they
+  are too low, so is the planned cost.
 - **The two corrections do different jobs.** With no limits, the order depends on one scenario.
   At 25% holding that is the 15th of 20, below q80, so neither correction changes the orders.
   At 5% it is the 19th, just below q95, so the calibrated forecast does change them. The tail

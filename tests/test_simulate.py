@@ -4,22 +4,20 @@ import pytest
 
 from src import simulate
 from src.backtest import backtest_dates, daily_units, next_week_units
-from src.optimize import item_costs
+from src.optimize import CURVE, LINES, item_costs
 from src.simulate import (
     FORECAST,
     LIMIT_SHARES,
     OPTIMIZER,
     RULE,
-    VERSIONS,
     check_orders,
-    compare_versions,
+    compare_shapes,
     fit_to_limits,
-    high_end,
     report,
     rule_target,
     run,
+    shape_report,
     summarize,
-    version_report,
 )
 
 N_DAYS = 500
@@ -50,7 +48,7 @@ def forecasts(clean):
     actual = next_week_units(units).loc[backtest_dates(units)].stack().rename("actual")
     table = actual.rename_axis(["forecast_date", "item_id"]).reset_index()
     mean = table.groupby("item_id")["actual"].transform("mean")
-    return table.assign(q50=mean, q80=mean * 1.3 + 0.5, q95=mean * 1.6 + 1)
+    return table.assign(q50=mean, q80=mean * 1.3 + 0.5, q95=mean * 1.6 + 1, tail=mean * 2 + 2)
 
 
 @pytest.fixture(scope="module")
@@ -151,40 +149,16 @@ def test_missing_forecasts_are_an_error(clean, forecasts):
         simulate.run(clean, forecasts.iloc[1:])
 
 
-def test_high_end_picks_the_right_columns(forecasts):
-    table = forecasts.assign(tail=9.0, q95_raw=5.0, tail_raw=7.0)
-    calibrated = forecasts["q95"]
-    for version, (q95, tail) in {
-        "neither": (5.0, None),
-        "tail only": (5.0, 7.0),
-        "calibration only": (calibrated, None),
-        "both": (calibrated, 9.0),
-    }.items():
-        picked = high_end(table, version)
-        assert (picked["q95"] == q95).all()
-        assert ("tail" in picked) == (tail is not None)
-        assert tail is None or (picked["tail"] == tail).all()
-
-
-def test_each_correction_does_its_own_job(clean, forecasts):
-    table = forecasts.assign(
-        q95_raw=forecasts["q95"],
-        tail_raw=forecasts["q95"] + 10,
-        q95=forecasts["q95"] + 6,
-        tail=forecasts["q95"] + 16,
-    )
-    options = {"hold_rate": 0.05}
-    both = run(clean, high_end(table, "both"), **options)
-    versions = compare_versions(clean, table, both, **options)
-    assert len(versions) == len(VERSIONS) * len(LIMIT_SHARES)
-    free = versions.xs("no limits", level="limits")
-    actual = ["short_cost", "hold_cost", "cost"]
-    # A larger spike raises the expected shortage, but not what is worth stocking.
-    assert free.loc["tail only", actual].equals(free.loc["neither", actual].rename("tail only"))
-    planned = free["planned_short_cost"]
-    assert planned["tail only"] > planned["neither"]
-    # A higher 0.95 forecast does change the orders.
-    assert free.loc["calibration only", "hold_cost"] > free.loc["neither", "hold_cost"]
-    assert free.loc["calibration only", "short_cost"] <= free.loc["neither", "short_cost"]
-    text = version_report(versions)
-    assert all(version in text for version in VERSIONS)
+@pytest.mark.parametrize("policy", [FORECAST, OPTIMIZER])
+def test_shapes_are_compared_on_the_same_weeks(clean, forecasts, results, policy):
+    table = compare_shapes(clean, forecasts, policy)
+    assert list(table.index) == [(x, y) for x in LIMIT_SHARES for y in (LINES, CURVE)]
+    # The curve is what the main results use.
+    curve = table.xs(CURVE, level=1)
+    main = summarize(results).xs(policy, level="policy")
+    assert list(curve["cost"]) == pytest.approx(list(main["cost"]))
+    assert not table.xs(LINES, level=1)["planned"].equals(curve["planned"])
+    row = table.iloc[0]
+    assert row["planned"] == pytest.approx(row["planned_short"] + row["planned_hold"])
+    assert row["gap"] == pytest.approx(row["planned"] / row["cost"] - 1)
+    assert LINES in shape_report(table, "title")

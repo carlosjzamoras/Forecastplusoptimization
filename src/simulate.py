@@ -4,8 +4,10 @@
 
 Reads data/clean.parquet and data/forecasts.parquet. Each way of ordering starts
 with the same stock, places one order a week, and carries its own leftovers into
-the next week. Prints the costs and writes every order to data/orders.parquet. Also
-shows what each correction to the high end of demand does to the optimizer's cost.
+the next week. Prints the costs and writes every order to data/orders.parquet.
+
+Also compares planned and real costs for two ways to fill in demand between the
+forecasts, first on the weeks before the holdout in data/past_forecasts.parquet.
 """
 
 import argparse
@@ -19,7 +21,9 @@ from src.backtest import daily_units
 from src.features import price_features, sales_features
 from src.optimize import (
     COST_SHARE,
+    CURVE,
     HOLD_RATE,
+    LINES,
     demand_scenarios,
     expected_costs,
     item_costs,
@@ -30,17 +34,10 @@ from src.optimize import (
 RULE = "reorder rule"
 FORECAST = "forecast only"
 OPTIMIZER = "optimizer"
+POLICIES = (RULE, FORECAST, OPTIMIZER)
 
 # Budget and capacity, as a share of what an average week of sales takes.
 LIMIT_SHARES = {"no limits": None, "limits at 100%": 1.0, "limits at 80%": 0.8}
-
-# The 0.95 forecast and the tail that each version of the high end uses.
-VERSIONS = {
-    "neither": ("q95_raw", None),
-    "tail only": ("q95_raw", "tail_raw"),
-    "calibration only": ("q95", None),
-    "both": ("q95", "tail"),
-}
 
 
 def starting_stock(weekly_average, seed=0):
@@ -100,7 +97,15 @@ def check_orders(orders, unit_cost, budget, capacity):
         raise ValueError("Orders go over the capacity")
 
 
-def run(clean, forecasts, cost_share=COST_SHARE, hold_rate=HOLD_RATE, seed=0):
+def run(
+    clean,
+    forecasts,
+    cost_share=COST_SHARE,
+    hold_rate=HOLD_RATE,
+    seed=0,
+    policies=POLICIES,
+    shape=CURVE,
+):
     """Return one row per limit, way of ordering, forecast date and item."""
     units = daily_units(clean)
     history = sales_features(units)
@@ -121,12 +126,12 @@ def run(clean, forecasts, cost_share=COST_SHARE, hold_rate=HOLD_RATE, seed=0):
         if share is not None:
             budget = share * (average * first_costs["unit_cost"]).sum()
             capacity = share * average.sum()
-        stock = dict.fromkeys((RULE, FORECAST, OPTIMIZER), stock_at_start)
+        stock = dict.fromkeys(policies, stock_at_start)
         for date in dates:
             week = forecasts[forecasts["forecast_date"] == date].set_index("item_id")
             week = week.loc[items]
             costs = item_costs(price.loc[date, items], cost_share, hold_rate)
-            demand = demand_scenarios(week)
+            demand = demand_scenarios(week, shape=shape)
             targets = {
                 RULE: rule_target(
                     history["weekly_avg_4w"].loc[date, items],
@@ -201,7 +206,8 @@ def summarize(results):
             "planned_hold_cost",
         ]
     ].mean()
-    table["vs rule"] = table["cost"] / table["cost"].xs(RULE, level="policy") - 1
+    if RULE in results["policy"].unique():
+        table["vs rule"] = table["cost"] / table["cost"].xs(RULE, level="policy") - 1
     total = weekly.groupby(by, sort=False)[["short", "actual"]].sum()
     table["filled"] = 1 - total["short"] / total["actual"]
     return table
@@ -244,45 +250,41 @@ def report(results):
     return "\n".join(lines)
 
 
-def high_end(forecasts, version):
-    """Return the forecasts with only the named corrections applied."""
-    q95, tail = VERSIONS[version]
-    table = forecasts[["item_id", "forecast_date", "q50", "q80", "actual"]].copy()
-    table["q95"] = forecasts[q95]
-    if tail is not None:
-        table["tail"] = forecasts[tail]
-    return table
-
-
-def compare_versions(clean, forecasts, both, **options):
-    """Return the optimizer's average weekly cost for each version of the high end.
-
-    `both` is the result of `run` with both corrections, so it isn't run again.
-    """
+def compare_shapes(clean, forecasts, policy, **options):
+    """Return planned and real weekly cost for each way to fill in demand."""
     tables = {}
-    for version in VERSIONS:
-        results = both
-        if version != "both":
-            results = run(clean, high_end(forecasts, version), **options)
-        tables[version] = summarize(results).xs(OPTIMIZER, level="policy")
-    columns = ["planned_short_cost", "short_cost", "planned_hold_cost", "hold_cost", "cost"]
-    return pd.concat(tables, names=["version"])[columns]
+    for shape in (LINES, CURVE):
+        results = run(clean, forecasts, policies=(policy,), shape=shape, **options)
+        tables[shape] = summarize(results).xs(policy, level="policy")
+    order = pd.MultiIndex.from_product([LIMIT_SHARES, tables], names=["limits", "shape"])
+    table = pd.concat(tables, names=["shape"]).swaplevel().loc[order]
+    table["planned"] = table["planned_short_cost"] + table["planned_hold_cost"]
+    table["gap"] = table["planned"] / table["cost"] - 1
+    names = {
+        "planned_short_cost": "planned_short",
+        "short_cost": "short",
+        "planned_hold_cost": "planned_hold",
+        "hold_cost": "hold",
+        "planned": "planned",
+        "cost": "cost",
+        "gap": "gap",
+    }
+    return table[list(names)].rename(columns=names)
 
 
-def version_report(table):
-    """Return the printed comparison of the corrections."""
-    lines = ["Optimizer with each correction to the high end of demand"]
-    for limits in LIMIT_SHARES:
-        part = table.xs(limits, level="limits").rename_axis(None)
-        part = part.rename(columns=lambda name: name.replace("_cost", ""))
-        lines += ["", limits, part.to_string(float_format="{:,.2f}".format)]
-    return "\n".join(lines)
+def shape_report(table, title):
+    """Return the printed comparison of the two shapes."""
+    text = table.rename_axis([None, None]).to_string(
+        float_format="{:,.2f}".format, formatters={"gap": "{:+.1%}".format}
+    )
+    return f"{title}\n{text}"
 
 
 def main():
     parser = argparse.ArgumentParser(description="Compare ordering costs.")
     parser.add_argument("--data", default="data/clean.parquet")
     parser.add_argument("--forecasts", default="data/forecasts.parquet")
+    parser.add_argument("--past-forecasts", default="data/past_forecasts.parquet")
     parser.add_argument("--out", default="data/orders.parquet")
     parser.add_argument(
         "--cost-share", type=float, default=COST_SHARE, help="unit cost / price"
@@ -296,10 +298,16 @@ def main():
     parser.add_argument("--seed", type=int, default=0, help="for the starting stock")
     args = parser.parse_args()
 
-    for path, step in {args.data: "src.data", args.forecasts: "src.forecast"}.items():
+    steps = {
+        args.data: "src.data",
+        args.forecasts: "src.forecast",
+        args.past_forecasts: "src.forecast",
+    }
+    for path, step in steps.items():
         if not Path(path).is_file():
             parser.exit(1, f"error: {path} not found, run python -m {step} first\n")
     clean, forecasts = pd.read_parquet(args.data), pd.read_parquet(args.forecasts)
+    past = pd.read_parquet(args.past_forecasts)
     if "tail" not in forecasts:
         parser.exit(
             1, f"error: {args.forecasts} is out of date, run python -m src.forecast again\n"
@@ -310,12 +318,18 @@ def main():
         "seed": args.seed,
     }
     try:
-        results = run(clean, high_end(forecasts, "both"), **options)
-        versions = compare_versions(clean, forecasts, results, **options)
+        # Ordering by the forecast alone needs no solver, so a longer test stays quick.
+        earlier = compare_shapes(clean, past, FORECAST, **options)
+        weeks = past["forecast_date"].nunique()
+        title = f"Planned and real cost of {FORECAST} on the {weeks} weeks before the holdout"
+        print(shape_report(earlier, title) + "\n", flush=True)
+        results = run(clean, forecasts, **options)
+        shapes = compare_shapes(clean, forecasts, OPTIMIZER, **options)
     except ValueError as error:
         parser.exit(1, f"error: {error}\n")
     print(report(results))
-    print(f"\n{version_report(versions)}")
+    title = f"Planned and real cost of the {OPTIMIZER} on the holdout"
+    print(f"\n{shape_report(shapes, title)}")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     results.to_parquet(out, index=False)

@@ -49,8 +49,7 @@ def calibrate(forecasts, dates, unit):
     """Return the forecasts for `dates` with a calibrated q95 and a tail.
 
     `forecasts` also holds earlier dates. Each date is calibrated only on forecasts
-    whose target week had finished by then. The model's own q95 is kept as `q95_raw`,
-    and `tail_raw` is the tail that goes with it.
+    whose target week had finished by then. The model's own q95 is kept as `q95_raw`.
     """
     size = UNITS[unit](forecasts)
     errors = (forecasts["actual"] - forecasts["q95"]) / size
@@ -67,7 +66,6 @@ def calibrate(forecasts, dates, unit):
                 q95=q95,
                 tail=q95 + mean_excess(past, shift) * by,
                 q95_raw=raw,
-                tail_raw=raw + mean_excess(past, 0.0) * by,
             )
         )
     return pd.concat(parts, ignore_index=True)
@@ -88,8 +86,8 @@ def compare(rows):
     "planned above" is how many units per item and week the order model expects above
     the 0.95 forecast, and "actual above" is how many there were.
     """
-    # Without a tail, the order model carries on the line from q80 to q95, which puts
-    # its largest scenario a sixth of that distance above q95.
+    # Before calibration there was no tail. The order model carried on the line from q80
+    # to q95, which put its largest scenario a sixth of that distance above q95.
     versions = {
         "before": (rows["q95_raw"], (rows["q95_raw"] - rows["q80"]) / 6),
         "after": (rows["q95"], rows["tail"] - rows["q95"]),

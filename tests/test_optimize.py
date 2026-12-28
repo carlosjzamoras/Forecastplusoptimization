@@ -5,6 +5,8 @@ import pandas as pd
 import pytest
 
 from src.optimize import (
+    CURVE,
+    LINES,
     demand_scenarios,
     expected_costs,
     item_costs,
@@ -20,7 +22,7 @@ def problem(seed, n_items):
     q50 = rng.gamma(1, 5, n_items)
     q80 = q50 + rng.gamma(1, 3, n_items)
     q95 = q80 + rng.gamma(1, 3, n_items)
-    forecasts = pd.DataFrame({"q50": q50, "q80": q80, "q95": q95}, index=items)
+    forecasts = pd.DataFrame({"q50": q50, "q80": q80, "q95": q95, "tail": q95 * 1.3}, index=items)
     price = pd.Series(rng.uniform(1, 20, n_items).round(2), index=items)
     stock = pd.Series(rng.integers(0, 6, n_items), index=items)
     return stock, item_costs(price), demand_scenarios(forecasts)
@@ -47,45 +49,76 @@ def test_costs_by_hand():
     assert target_probability(costs)["a"] == pytest.approx(4 / 5.5)
 
 
-def test_scenarios_follow_the_forecast_quantiles():
-    forecasts = pd.DataFrame({"q50": [100.0], "q80": [130.0], "q95": [160.0]})
-    demand = demand_scenarios(forecasts, n=1000).iloc[0]
-    assert demand.is_monotonic_increasing
-    for value, probability in {40: 0.05, 70: 0.2, 100: 0.5, 130: 0.8, 160: 0.95}.items():
-        assert (demand <= value).mean() == pytest.approx(probability, abs=0.02)
-    assert demand.max() == 170
+@pytest.fixture
+def three_items():
+    return pd.DataFrame(
+        {"q50": [0.0, 10.0, 100.0], "q80": [1.2, 13.0, 130.0], "q95": [2.7, 16.0, 160.0],
+         "tail": [6.0, 30.0, 190.0]}
+    )
 
 
-def test_scenarios_are_whole_and_not_negative():
-    forecasts = pd.DataFrame({"q50": [0.0, 0.4], "q80": [1.2, 3.0], "q95": [2.7, 9.0]})
-    demand = demand_scenarios(forecasts)
+@pytest.mark.parametrize("shape", [CURVE, LINES])
+def test_scenarios_follow_the_forecast_quantiles(three_items, shape):
+    demand = demand_scenarios(three_items, n=1000, shape=shape)
+    assert (demand.diff(axis=1).iloc[:, 1:] >= 0).all(axis=None)
     assert (demand >= 0).all(axis=None)
     assert (demand == demand.round()).all(axis=None)
+    big = demand.loc[2]
+    for value, probability in {100: 0.5, 130: 0.8, 160: 0.95}.items():
+        assert (big <= value).mean() == pytest.approx(probability, abs=0.02)
+    # Demand above q95 averages out to the tail.
+    assert big.iloc[-50:].mean() == pytest.approx(190, abs=0.5)
 
 
-def test_the_tail_only_changes_the_largest_scenario():
-    forecasts = pd.DataFrame({"q50": [10.0], "q80": [13.0], "q95": [16.0]})
-    without = demand_scenarios(forecasts)
-    with_tail = demand_scenarios(forecasts.assign(tail=30.0))
-    assert without.iloc[0, -1] == 17  # 16.5, rounded up
-    assert with_tail.iloc[0, -1] == 30
-    pd.testing.assert_frame_equal(without.iloc[:, :-1], with_tail.iloc[:, :-1])
-    # With more scenarios, demand above q95 still averages out to the tail.
-    many = demand_scenarios(forecasts.assign(tail=30.0), n=1000).iloc[0]
-    assert many.iloc[-50:].mean() == pytest.approx(30, abs=0.1)
+def test_the_curve_by_hand():
+    # The square roots are 10, 11 and 12. Their mirror is 9 at 0.2 and 8 at 0.05.
+    row = pd.DataFrame({"q50": [100.0], "q80": [121.0], "q95": [144.0], "tail": [150.0]})
+    demand = demand_scenarios(row, n=1000).iloc[0]
+    for value, probability in {64: 0.05, 81: 0.2, 100: 0.5, 121: 0.8, 144: 0.95}.items():
+        assert demand.iloc[round(probability * 1000)] == pytest.approx(value, abs=1)
+    # Just past halfway from 0.5 to 0.8, the normal score of 0.65 is 0.3853 of 0.8416.
+    assert demand.iloc[650] == pytest.approx((10 + 0.3853 / 0.8416) ** 2, abs=1)
 
 
-def test_a_bad_tail_is_an_error():
-    forecasts = pd.DataFrame({"q50": [10.0], "q80": [13.0], "q95": [16.0]})
-    for tail in (15.0, np.nan):
-        with pytest.raises(ValueError, match="tail must not be below q95"):
-            demand_scenarios(forecasts.assign(tail=tail))
+@pytest.mark.parametrize("shape", [CURVE, LINES])
+def test_the_largest_scenario_is_the_tail(three_items, shape):
+    assert list(demand_scenarios(three_items, shape=shape).iloc[:, -1]) == [6, 30, 190]
 
 
-def test_bad_forecasts_are_an_error():
-    for row in ([5, 4, 6], [-1, 2, 3], [1, 2, np.nan]):
+@pytest.mark.parametrize("hold_rate", [0.25, 0.05])
+def test_the_curve_plans_the_right_cost_when_demand_is_known(hold_rate):
+    """Give both shapes the true quantiles, so any gap comes from the shape alone."""
+    rng = np.random.default_rng(0)
+    mean = np.exp(rng.normal(1.9, 1.1, 300))
+    actual = rng.poisson(mean[:, None] * rng.gamma(4, 1 / 4, (300, 2000)))
+    # Spread the whole numbers out, because the model's quantiles aren't whole.
+    smooth = np.sort(actual + rng.uniform(-0.5, 0.5, actual.shape), axis=1).clip(min=0)
+    forecasts = pd.DataFrame(
+        {
+            **{f"q{q}": np.quantile(smooth, q / 100, axis=1) for q in (50, 80, 95)},
+            "tail": smooth[:, 1900:].mean(axis=1),
+        }
+    )
+    costs = item_costs(pd.Series(rng.uniform(1, 12, 300)), hold_rate=hold_rate)
+    gaps = {}
+    for shape in (CURVE, LINES):
+        demand = demand_scenarios(forecasts, shape=shape)
+        target = best_target(demand, costs)
+        planned = sum(expected_costs(target, target * 0, costs, demand))
+        real = sum(expected_costs(target, target * 0, costs, pd.DataFrame(actual)))
+        gaps[shape] = abs(planned / real - 1)
+    assert gaps[CURVE] < 0.03
+    if hold_rate == 0.25:
+        assert gaps[LINES] > 0.08
+
+
+def test_bad_forecasts_are_an_error(three_items):
+    columns = ["q50", "q80", "q95", "tail"]
+    for row in ([5, 4, 6, 7], [-1, 2, 3, 4], [1, 2, np.nan, 4], [1, 2, 4, 3]):
         with pytest.raises(ValueError, match="Forecasts must be sorted"):
-            demand_scenarios(pd.DataFrame([row], columns=["q50", "q80", "q95"]))
+            demand_scenarios(pd.DataFrame([row], columns=columns))
+    with pytest.raises(ValueError, match="Unknown shape"):
+        demand_scenarios(three_items, shape="circle")
 
 
 @pytest.mark.parametrize("seed", range(8))
