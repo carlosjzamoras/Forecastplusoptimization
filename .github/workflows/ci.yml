@@ -24,3 +24,5 @@ jobs:
         run: |
           python -m tests.sample data/sample
           python -m src.data --raw-dir data/sample --out data/sample/clean.parquet --n-items 10
+      - name: Score the baseline on the synthetic sample
+        run: python -m src.baseline --data data/sample/clean.parquet --out data/sample/baseline_backtest.parquet
