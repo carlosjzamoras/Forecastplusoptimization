@@ -228,10 +228,14 @@ The optimizer costs less than the rule in all six cases, but the reason changes:
 - **Cheaper doesn't mean fuller shelves.** The optimizer fills slightly less demand than the
   rule in five of the six cases. It saves by holding less stock or by running short on items
   with a lower margin.
-- **Costs came in above what the optimizer expected.** At 25% holding the gap was small: $274
-  against $261 with no limits. At 5% holding it was $112 against $77. The cause isn't
-  confirmed. One suspect is the 0.95 forecast, which sales exceeded more often than they
-  should, because a 5% holding cost makes orders depend on it more.
+- **The plan underestimates large shortages.** At 5% holding with no limits, the optimizer
+  expected $8.04 of shortage and $68.85 of holding cost a week, and got $44.59 and $67.63. So
+  the whole gap is shortage, which means the high end of demand is too low. There are two
+  weaknesses there. Sales exceeded the 0.95 forecast in 7.6% of item-weeks instead of 5%. The
+  scenarios also stop just above that forecast, so the plan treats a bigger spike as
+  impossible. The first alone would raise shortage by about half, not more than five times, so
+  the second probably matters more, but the two haven't been measured separately. At 25%
+  holding the total gap is small, $274 against $261, because orders depend less on the high end.
 
 Eight weeks and one random starting stock is a short test, so treat small differences as noise.
 
