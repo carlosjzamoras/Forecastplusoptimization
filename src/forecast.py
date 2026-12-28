@@ -4,8 +4,8 @@
 
 Reads data/clean.parquet. Chooses between a few settings on the weeks before the
 holdout, then scores the chosen one on the holdout. Calibrates the 0.95 forecast on
-the chosen model's past errors. Prints the comparison, writes data/forecasts.parquet
-and models/, and logs the run to MLflow.
+the chosen model's past errors. Prints the comparison, writes data/forecasts.parquet,
+data/past_forecasts.parquet and models/, and logs the run to MLflow.
 """
 
 import argparse
@@ -31,6 +31,8 @@ from src.features import FEATURES, build_features
 MODEL = "LightGBM"
 TUNING_WEEKS = 16
 CALIBRATION_WEEKS = 52
+# Weeks of past errors to collect before the first calibrated forecast.
+MIN_CALIBRATION_WEEKS = 13
 TRACKING_URI = "sqlite:///mlflow.db"
 
 # The roadmap's starting point.
@@ -211,6 +213,7 @@ def main():
     parser = argparse.ArgumentParser(description="Train and score the LightGBM model.")
     parser.add_argument("--data", default="data/clean.parquet")
     parser.add_argument("--out", default="data/forecasts.parquet")
+    parser.add_argument("--past-out", default="data/past_forecasts.parquet")
     parser.add_argument("--models-dir", default="models")
     parser.add_argument("--tracking-uri", default=TRACKING_URI)
     args = parser.parse_args()
@@ -256,12 +259,20 @@ def main():
 
     out, models_dir = Path(args.out), Path(args.models_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
-    columns = [*QUANTILES, "tail", "q95_raw", "tail_raw", "actual"]
-    calibrated[["item_id", "forecast_date", *columns]].to_parquet(out, index=False)
+    columns = ["item_id", "forecast_date", *QUANTILES, "tail", "actual"]
+    calibrated[columns].to_parquet(out, index=False)
+    # Forecasts for the weeks before the holdout, so that later steps can be judged there.
+    earlier = calibrate.calibrate(rolling, past[MIN_CALIBRATION_WEEKS:], unit)
+    past_out = Path(args.past_out)
+    past_out.parent.mkdir(parents=True, exist_ok=True)
+    earlier[columns].to_parquet(past_out, index=False)
     models_dir.mkdir(parents=True, exist_ok=True)
     for quantile, booster in last_models.items():
         booster.save_model(models_dir / f"{quantile}.txt")
-    print(f"\nWrote {len(calibrated):,} forecasts to {out} and 3 models to {models_dir}/")
+    print(
+        f"\nWrote {len(calibrated):,} forecasts to {out}, {len(earlier):,} for earlier "
+        f"weeks to {past_out} and 3 models to {models_dir}/"
+    )
 
     scores = score(model, ["model"]).loc[MODEL]
     after = calibrate.compare(calibrated)["after"]

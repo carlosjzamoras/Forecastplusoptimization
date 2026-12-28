@@ -6,6 +6,7 @@ total units can be capped.
 """
 
 from dataclasses import dataclass
+from statistics import NormalDist
 
 import highspy
 import numpy as np
@@ -16,6 +17,9 @@ COST_SHARE = 0.60  # unit cost as a share of the price
 HOLD_RATE = 0.25  # weekly cost of a leftover unit, as a share of its unit cost
 
 N_SCENARIOS = 20
+
+# How demand is filled in between the forecasts. LINES is only kept to compare with.
+CURVE, LINES = "curve", "straight lines"
 
 
 @dataclass(frozen=True)
@@ -48,38 +52,59 @@ def target_probability(costs):
     return costs["short_cost"] / (costs["short_cost"] + costs["hold_cost"])
 
 
-def demand_scenarios(forecasts, n=N_SCENARIOS):
-    """Turn q50, q80 and q95 into n equally likely demands per item, ascending.
+def demand_scenarios(forecasts, n=N_SCENARIOS, shape=CURVE):
+    """Turn q50, q80, q95 and tail into n equally likely demands per item, ascending.
 
-    Demand is read off straight lines between known quantiles, at the middle of
-    n equal slices of probability. Two parts are assumed:
+    Demand is read off a curve through the quantiles, at the middle of n equal slices
+    of probability. Three parts are assumed:
 
-    - Below the median, the spread mirrors the one above it, but not below zero.
-    - Above q95, demand is spread evenly around `tail`, the average demand in weeks
-      that go above q95. If there is no `tail` column, the line from q80 to q95
-      carries on, which leaves out large spikes.
+    - Between quantiles, the square root of demand follows a normal distribution. Demand
+      is then bunched low with a long upper end, as sales counts usually are.
+    - Below the median, the spread of the square root mirrors the one above it, but
+      not below zero.
+    - Above q95, demand is spread evenly around `tail`, the average demand in weeks that
+      go above q95. With the default n, the largest scenario is exactly `tail`.
 
-    With the default n, the largest scenario is exactly `tail`.
-
+    LINES uses straight lines between the quantiles, and mirrors demand itself.
     Demands are rounded, because sales come in whole units.
     """
-    q50, q80, q95 = (forecasts[name].to_numpy(float) for name in ("q50", "q80", "q95"))
-    if not ((0 <= q50) & (q50 <= q80) & (q80 <= q95)).all():
+    q50, q80, q95, tail = (
+        forecasts[name].to_numpy(float) for name in ("q50", "q80", "q95", "tail")
+    )
+    if not ((0 <= q50) & (q50 <= q80) & (q80 <= q95) & (q95 <= tail)).all():
         raise ValueError("Forecasts must be sorted, not negative and not missing")
-    line = q95 + (q95 - q80) / 3
-    top = line
-    if "tail" in forecasts:
-        tail = forecasts["tail"].to_numpy(float)
-        if not (tail >= q95).all():
-            raise ValueError("The tail must not be below q95 or missing")
-        top = 2 * tail - q95
-    known = [0, 0.05, 0.2, 0.5, 0.8, 0.95, 1]
-    values = np.column_stack(
-        [2 * q50 - line, 2 * q50 - q95, 2 * q50 - q80, q50, q80, q95, top]
-    ).clip(min=0)
     middles = (np.arange(n) + 0.5) / n
-    demand = np.array([np.interp(middles, known, row) for row in values])
+    if shape == CURVE:
+        demand = _curve(q50, q80, q95, middles)
+    elif shape == LINES:
+        demand = _lines(q50, q80, q95, middles)
+    else:
+        raise ValueError(f"Unknown shape: {shape}")
+    # The share of the way from 0.95 to 1. Halfway is the average, which is the tail.
+    above = middles > 0.95
+    share = (middles[above] - 0.95) / 0.05
+    demand[:, above] = q95[:, None] + 2 * (tail - q95)[:, None] * share
     return pd.DataFrame(np.floor(demand + 0.5), index=forecasts.index)
+
+
+def _curve(q50, q80, q95, probabilities):
+    a, b, c = np.sqrt(q50), np.sqrt(q80), np.sqrt(q95)
+    score = NormalDist().inv_cdf
+    at = [score(p) for p in (0.05, 0.2, 0.5, 0.8, 0.95)]
+    roots = np.column_stack([2 * a - c, 2 * a - b, a, b, c])
+    # Carry the lowest line on to a point far below any slice that is used.
+    slope = (roots[:, 1] - roots[:, 0]) / (at[1] - at[0])
+    far = -8.0
+    roots = np.column_stack([roots[:, 0] - slope * (at[0] - far), roots])
+    scores = [score(p) for p in probabilities]
+    return np.array([np.interp(scores, [far, *at], row) for row in roots]).clip(min=0) ** 2
+
+
+def _lines(q50, q80, q95, probabilities):
+    low = 2 * q50 - q95 - (q95 - q80) / 3
+    values = np.column_stack([low, 2 * q50 - q95, 2 * q50 - q80, q50, q80, q95])
+    known = [0, 0.05, 0.2, 0.5, 0.8, 0.95]
+    return np.array([np.interp(probabilities, known, row) for row in values.clip(min=0)])
 
 
 def expected_costs(orders, stock, costs, demand):
