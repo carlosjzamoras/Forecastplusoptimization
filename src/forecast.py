@@ -3,8 +3,9 @@
     python -m src.forecast
 
 Reads data/clean.parquet. Chooses between a few settings on the weeks before the
-holdout, then scores the chosen one on the holdout. Prints the comparison, writes
-data/forecasts.parquet and models/, and logs the run to MLflow.
+holdout, then scores the chosen one on the holdout. Calibrates the 0.95 forecast on
+the chosen model's past errors. Prints the comparison, writes data/forecasts.parquet
+and models/, and logs the run to MLflow.
 """
 
 import argparse
@@ -16,7 +17,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from src import baseline
+from src import baseline, calibrate
 from src.backtest import (
     HORIZON_DAYS,
     QUANTILES,
@@ -29,6 +30,7 @@ from src.features import FEATURES, build_features
 
 MODEL = "LightGBM"
 TUNING_WEEKS = 16
+CALIBRATION_WEEKS = 52
 TRACKING_URI = "sqlite:///mlflow.db"
 
 # The roadmap's starting point.
@@ -49,9 +51,14 @@ CANDIDATES = {
 
 def tuning_dates(units):
     """Return the forecast dates just before the holdout, used to pick settings."""
+    return calibration_dates(units)[-TUNING_WEEKS:]
+
+
+def calibration_dates(units):
+    """Return the year of forecast dates before the holdout, used for past errors."""
     first = backtest_dates(units)[0]
     weeks = weekly_dates(units)
-    return weeks[weeks < first][-TUNING_WEEKS:]
+    return weeks[weeks < first][-CALIBRATION_WEEKS:]
 
 
 def training_rows(table, forecast_date):
@@ -228,21 +235,40 @@ def main():
     print(f"Chosen: {name}\n")
 
     settings = CANDIDATES[name]
-    model, last_models = rolling_forecasts(table, backtest_dates(units), settings)
+    past, holdout = calibration_dates(units), backtest_dates(units)
+    rolling, last_models = rolling_forecasts(table, past.append(holdout), settings)
+    model = rolling[rolling["forecast_date"].isin(holdout)]
     forecasts = pd.concat([base, model], ignore_index=True)
     print(report(forecasts))
 
+    print("\nCalibrating the 0.95 forecast on the model's errors in earlier weeks")
+    print(f"Choosing what to measure errors in, on the {len(dates)} weeks above (0.95 loss)")
+    losses = calibrate.choose_unit(rolling, dates)
+    for unit, loss in losses.items():
+        print(f"  {unit}: {loss:.3f}")
+    unit = losses.index[0]
+    print(f"Chosen: {unit}")
+    print("\nThose earlier weeks: 0.95 forecast before and after calibration")
+    print(calibrate.report(calibrate.calibrate(rolling, dates, unit)))
+    calibrated = calibrate.calibrate(rolling, holdout, unit)
+    print("\nHoldout: 0.95 forecast before and after calibration")
+    print(calibrate.report(calibrated))
+
     out, models_dir = Path(args.out), Path(args.models_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["item_id", "forecast_date", *QUANTILES, "actual"]
-    model[columns].to_parquet(out, index=False)
+    columns = [*QUANTILES, "tail", "q95_raw", "tail_raw", "actual"]
+    calibrated[["item_id", "forecast_date", *columns]].to_parquet(out, index=False)
     models_dir.mkdir(parents=True, exist_ok=True)
     for quantile, booster in last_models.items():
         booster.save_model(models_dir / f"{quantile}.txt")
-    print(f"\nWrote {len(model):,} forecasts to {out} and 3 models to {models_dir}/")
+    print(f"\nWrote {len(calibrated):,} forecasts to {out} and 3 models to {models_dir}/")
 
-    holdout = score(model, ["model"]).loc[MODEL]
-    log_run(name, settings, tuning, holdout, models_dir, args.tracking_uri)
+    scores = score(model, ["model"]).loc[MODEL]
+    after = calibrate.compare(calibrated)["after"]
+    for metric in ("loss_q95", "cover_q95"):
+        scores[f"calibrated_{metric}"] = after[metric]
+    settings = {**settings, "calibration_unit": unit}
+    log_run(name, settings, tuning, scores, models_dir, args.tracking_uri)
     print(f"Logged the run to MLflow at {args.tracking_uri}")
 
 

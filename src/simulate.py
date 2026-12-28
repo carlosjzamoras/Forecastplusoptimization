@@ -4,7 +4,8 @@
 
 Reads data/clean.parquet and data/forecasts.parquet. Each way of ordering starts
 with the same stock, places one order a week, and carries its own leftovers into
-the next week. Prints the costs and writes every order to data/orders.parquet.
+the next week. Prints the costs and writes every order to data/orders.parquet. Also
+shows what each correction to the high end of demand does to the optimizer's cost.
 """
 
 import argparse
@@ -32,6 +33,14 @@ OPTIMIZER = "optimizer"
 
 # Budget and capacity, as a share of what an average week of sales takes.
 LIMIT_SHARES = {"no limits": None, "limits at 100%": 1.0, "limits at 80%": 0.8}
+
+# The 0.95 forecast and the tail that each version of the high end uses.
+VERSIONS = {
+    "neither": ("q95_raw", None),
+    "tail only": ("q95_raw", "tail_raw"),
+    "calibration only": ("q95", None),
+    "both": ("q95", "tail"),
+}
 
 
 def starting_stock(weekly_average, seed=0):
@@ -235,6 +244,41 @@ def report(results):
     return "\n".join(lines)
 
 
+def high_end(forecasts, version):
+    """Return the forecasts with only the named corrections applied."""
+    q95, tail = VERSIONS[version]
+    table = forecasts[["item_id", "forecast_date", "q50", "q80", "actual"]].copy()
+    table["q95"] = forecasts[q95]
+    if tail is not None:
+        table["tail"] = forecasts[tail]
+    return table
+
+
+def compare_versions(clean, forecasts, both, **options):
+    """Return the optimizer's average weekly cost for each version of the high end.
+
+    `both` is the result of `run` with both corrections, so it isn't run again.
+    """
+    tables = {}
+    for version in VERSIONS:
+        results = both
+        if version != "both":
+            results = run(clean, high_end(forecasts, version), **options)
+        tables[version] = summarize(results).xs(OPTIMIZER, level="policy")
+    columns = ["planned_short_cost", "short_cost", "planned_hold_cost", "hold_cost", "cost"]
+    return pd.concat(tables, names=["version"])[columns]
+
+
+def version_report(table):
+    """Return the printed comparison of the corrections."""
+    lines = ["Optimizer with each correction to the high end of demand"]
+    for limits in LIMIT_SHARES:
+        part = table.xs(limits, level="limits").rename_axis(None)
+        part = part.rename(columns=lambda name: name.replace("_cost", ""))
+        lines += ["", limits, part.to_string(float_format="{:,.2f}".format)]
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare ordering costs.")
     parser.add_argument("--data", default="data/clean.parquet")
@@ -255,17 +299,23 @@ def main():
     for path, step in {args.data: "src.data", args.forecasts: "src.forecast"}.items():
         if not Path(path).is_file():
             parser.exit(1, f"error: {path} not found, run python -m {step} first\n")
-    try:
-        results = run(
-            pd.read_parquet(args.data),
-            pd.read_parquet(args.forecasts),
-            args.cost_share,
-            args.hold_rate,
-            args.seed,
+    clean, forecasts = pd.read_parquet(args.data), pd.read_parquet(args.forecasts)
+    if "tail" not in forecasts:
+        parser.exit(
+            1, f"error: {args.forecasts} is out of date, run python -m src.forecast again\n"
         )
+    options = {
+        "cost_share": args.cost_share,
+        "hold_rate": args.hold_rate,
+        "seed": args.seed,
+    }
+    try:
+        results = run(clean, high_end(forecasts, "both"), **options)
+        versions = compare_versions(clean, forecasts, results, **options)
     except ValueError as error:
         parser.exit(1, f"error: {error}\n")
     print(report(results))
+    print(f"\n{version_report(versions)}")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     results.to_parquet(out, index=False)

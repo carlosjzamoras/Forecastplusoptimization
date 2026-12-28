@@ -10,12 +10,16 @@ from src.simulate import (
     LIMIT_SHARES,
     OPTIMIZER,
     RULE,
+    VERSIONS,
     check_orders,
+    compare_versions,
     fit_to_limits,
+    high_end,
     report,
     rule_target,
     run,
     summarize,
+    version_report,
 )
 
 N_DAYS = 500
@@ -145,3 +149,42 @@ def test_summary_and_report(results):
 def test_missing_forecasts_are_an_error(clean, forecasts):
     with pytest.raises(ValueError, match="one row per item and date"):
         simulate.run(clean, forecasts.iloc[1:])
+
+
+def test_high_end_picks_the_right_columns(forecasts):
+    table = forecasts.assign(tail=9.0, q95_raw=5.0, tail_raw=7.0)
+    calibrated = forecasts["q95"]
+    for version, (q95, tail) in {
+        "neither": (5.0, None),
+        "tail only": (5.0, 7.0),
+        "calibration only": (calibrated, None),
+        "both": (calibrated, 9.0),
+    }.items():
+        picked = high_end(table, version)
+        assert (picked["q95"] == q95).all()
+        assert ("tail" in picked) == (tail is not None)
+        assert tail is None or (picked["tail"] == tail).all()
+
+
+def test_each_correction_does_its_own_job(clean, forecasts):
+    table = forecasts.assign(
+        q95_raw=forecasts["q95"],
+        tail_raw=forecasts["q95"] + 10,
+        q95=forecasts["q95"] + 6,
+        tail=forecasts["q95"] + 16,
+    )
+    options = {"hold_rate": 0.05}
+    both = run(clean, high_end(table, "both"), **options)
+    versions = compare_versions(clean, table, both, **options)
+    assert len(versions) == len(VERSIONS) * len(LIMIT_SHARES)
+    free = versions.xs("no limits", level="limits")
+    actual = ["short_cost", "hold_cost", "cost"]
+    # A larger spike raises the expected shortage, but not what is worth stocking.
+    assert free.loc["tail only", actual].equals(free.loc["neither", actual].rename("tail only"))
+    planned = free["planned_short_cost"]
+    assert planned["tail only"] > planned["neither"]
+    # A higher 0.95 forecast does change the orders.
+    assert free.loc["calibration only", "hold_cost"] > free.loc["neither", "hold_cost"]
+    assert free.loc["calibration only", "short_cost"] <= free.loc["neither", "short_cost"]
+    text = version_report(versions)
+    assert all(version in text for version in VERSIONS)
