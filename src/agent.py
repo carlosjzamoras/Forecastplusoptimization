@@ -209,11 +209,18 @@ def main():
     add_week_options(parser)
     parser.add_argument("--model", default=MODEL, help=f"Claude model, by default {MODEL}")
     args = parser.parse_args()
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
         parser.exit(
             1,
             "error: ANTHROPIC_API_KEY is not set. See the README for how to set it, or use "
             "python -m src.plan, which needs no key\n",
+        )
+    if not key.startswith("sk-ant-"):
+        parser.exit(
+            1,
+            "error: ANTHROPIC_API_KEY doesn't look like a key, which starts with sk-ant-. "
+            "Set it again as in the README, running that line on its own\n",
         )
     week = read_week(parser, args)
     chat(week, Claude(SYSTEM, TOOLS, args.model))

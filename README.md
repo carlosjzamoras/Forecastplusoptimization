@@ -376,11 +376,15 @@ units. The model doesn't write the before-and-after report. The code computes it
 
 This needs an Anthropic API key. Create one at https://platform.claude.com/settings/keys, and
 set a monthly spend limit there too. Then, in the terminal you will use (zsh, the default on
-a Mac), paste the key when asked. It isn't shown, saved or added to the command history:
+a Mac), run this line on its own:
 
 ```
 read -s "ANTHROPIC_API_KEY?Key: " && export ANTHROPIC_API_KEY
 ```
+
+At `Key:`, paste the key and press Enter. It isn't shown, saved to a file or added to the
+command history. Don't paste another command along with that line, because the terminal would
+take it as the key. The key lasts until you close the terminal.
 
 The default model is Claude Haiku 5.5. `--model claude-sonnet-5-6` tries a larger one. Only
 `src/llm.py` knows about Anthropic, so another provider means replacing that one file.

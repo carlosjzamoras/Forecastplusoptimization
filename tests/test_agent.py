@@ -253,6 +253,16 @@ def test_a_missing_key_is_explained(monkeypatch, capsys):
     assert "ANTHROPIC_API_KEY is not set" in capsys.readouterr().err
 
 
+def test_a_command_saved_as_the_key_is_caught(monkeypatch, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "python -m src.agent")
+    monkeypatch.setattr("sys.argv", ["agent"])
+    with pytest.raises(SystemExit):
+        agent.main()
+    error = capsys.readouterr().err
+    assert "starts with sk-ant-" in error
+    assert "src.agent" not in error  # what was saved could be a secret
+
+
 def test_the_model_is_told_every_supplier():
     enum = TOOLS[0]["input_schema"]["properties"]["supplier_id"]["enum"]
     assert enum == list(SUPPLIERS)
