@@ -31,4 +31,4 @@ jobs:
       - name: Compare ordering costs on the synthetic sample
         run: python -m src.simulate --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --past-forecasts data/sample/past_forecasts.parquet --out data/sample/orders.parquet
       - name: Plan a week with a supplier cap on the synthetic sample
-        run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --cap S2=60
+        run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --cap S2=60 --min-fill 0.1

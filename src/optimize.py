@@ -2,7 +2,8 @@
 
 For each item, the model weighs running short against having stock left over,
 across demand scenarios built from the q50, q80, q95 and tail forecasts. Total spend,
-total units and the spend with each supplier can be capped.
+total units and the spend with each supplier can be capped, and a minimum share of
+expected demand can be required.
 """
 
 from dataclasses import dataclass
@@ -18,6 +19,10 @@ HOLD_RATE = 0.25  # weekly cost of a leftover unit, as a share of its unit cost
 
 N_SCENARIOS = 20
 
+# Seconds before HiGHS gives up. An ordinary week takes a second or two, but a minimum
+# fill just below the highest one possible can take much longer.
+TIME_LIMIT = 120
+
 # How demand is filled in between the forecasts. LINES is only kept to compare with.
 CURVE, LINES = "curve", "straight lines"
 
@@ -27,6 +32,11 @@ class Solution:
     orders: pd.Series  # whole units per item
     expected_cost: float  # expected shortage cost plus holding cost
     status: str
+    gap: float = 0.0  # how far below this cost a better plan could be, as a share of it
+
+
+class Infeasible(RuntimeError):
+    """No orders meet every limit."""
 
 
 def item_costs(price, cost_share=COST_SHARE, hold_rate=HOLD_RATE):
@@ -118,16 +128,79 @@ def expected_costs(orders, stock, costs, demand):
     )
 
 
+def filled_share(orders, stock, demand):
+    """Return the share of expected demand that the stock and the orders cover."""
+    total = demand.mean(axis=1).sum()
+    short = demand.sub(stock + orders, axis=0).clip(lower=0).mean(axis=1).sum()
+    return 1.0 if total == 0 else float(1 - short / total)
+
+
 def optimize_orders(
-    stock, costs, demand, budget=None, capacity=None, supplier=None, supplier_caps=None
+    stock,
+    costs,
+    demand,
+    budget=None,
+    capacity=None,
+    supplier=None,
+    supplier_caps=None,
+    min_fill=None,
+    gap=0.0,
 ):
     """Return the orders with the lowest expected cost within the limits.
 
     `stock`, `costs` and `demand` have one row per item, in the same order.
     `budget` caps the total spend in dollars and `capacity` caps the total units.
     None means no cap. `supplier` names each item's supplier, and `supplier_caps` maps
-    a supplier to the most dollars to spend with it.
+    a supplier to the most dollars to spend with it. `min_fill` is the smallest share of
+    expected demand to cover, over all items together. Ordering nothing meets every other
+    limit, so only `min_fill` can make the problem infeasible. HiGHS may stop once a better
+    plan could be at most `gap` cheaper, as a share of the cost.
     """
+    h, order, _ = _model(
+        stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill
+    )
+    # HiGHS would stop at 0.01% by default.
+    h.setOptionValue("mip_rel_gap", float(gap))
+    status = _minimize(h)
+    values = np.array(h.getSolution().col_value)[[x.index for x in order]]
+    orders = pd.Series(values.round().astype(int), index=stock.index, name="order")
+    cost = sum(expected_costs(orders, stock, costs, demand))
+    return Solution(orders, cost, status, h.getInfo().mip_gap if gap else 0.0)
+
+
+def limit_values(
+    stock,
+    costs,
+    demand,
+    budget=None,
+    capacity=None,
+    supplier=None,
+    supplier_caps=None,
+    min_fill=None,
+):
+    """Return how much expected cost falls when each limit is loosened a little.
+
+    These are the shadow prices, and zero means the limit isn't holding the plan back.
+    They are per dollar of budget or supplier cap, per unit of capacity, and per
+    percentage point of `min_fill`. Whole-unit problems have no shadow prices, so they
+    come from the same model with fractions of a unit allowed, and are approximate.
+    """
+    h, _, rows = _model(
+        stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill, whole=False
+    )
+    _minimize(h)
+    duals = h.getSolution().row_dual
+    values = {name: max(0.0, -duals[row.index]) for name, row in rows.items()}
+    if "min_fill" in values:
+        # One point less allows this many more units short, summed over the scenarios.
+        values["min_fill"] *= 0.01 * float(demand.to_numpy().sum())
+    return values
+
+
+def _model(
+    stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill, whole=True
+):
+    """Return the HiGHS model, its order variables, and one row for each limit."""
     supplier_caps = supplier_caps or {}
     if not stock.index.equals(costs.index) or not stock.index.equals(demand.index):
         raise ValueError("stock, costs and demand must list the same items")
@@ -144,44 +217,53 @@ def optimize_orders(
     for name, limit in limits.items():
         if limit is not None and not limit >= 0:
             raise ValueError(f"{name} must be zero or more, got {limit}")
+    if min_fill is not None and not 0 <= min_fill <= 1:
+        raise ValueError(f"min_fill must be between 0 and 1, got {min_fill}")
 
     h = highspy.Highs()
     h.setOptionValue("output_flag", False)
-    # HiGHS stops at 0.01% from optimal by default. This is small enough to finish.
-    h.setOptionValue("mip_rel_gap", 0.0)
+    h.setOptionValue("time_limit", float(TIME_LIMIT))
 
-    order = []
+    order, shortages = [], []
     chance = 1 / demand.shape[1]
     for on_hand, short_cost, hold_cost, scenarios in zip(
         stock, costs["short_cost"], costs["hold_cost"], demand.to_numpy(), strict=True
     ):
         # Ordering above the highest scenario only adds holding cost.
         most = max(0.0, scenarios.max() - on_hand)
-        units = h.addIntegral(lb=0, ub=most)
+        units = h.addIntegral(lb=0, ub=most) if whole else h.addVariable(lb=0, ub=most)
         order.append(units)
         for wanted in scenarios:
             short = h.addVariable(lb=0, obj=chance * short_cost)
+            shortages.append(short)
             left = h.addVariable(lb=0, obj=chance * hold_cost)
             h.addConstr(short >= wanted - on_hand - units)
             h.addConstr(left >= on_hand + units - wanted)
+    rows = {}
     # HiGHS accepts Python floats as limits, but not NumPy integers.
     if budget is not None:
         spend = h.qsum(cost * units for cost, units in zip(costs["unit_cost"], order))
-        h.addConstr(spend <= float(budget))
+        rows["budget"] = h.addConstr(spend <= float(budget))
     if capacity is not None:
-        h.addConstr(h.qsum(order) <= float(capacity))
+        rows["capacity"] = h.addConstr(h.qsum(order) <= float(capacity))
     for name, cap in supplier_caps.items():
         spend = h.qsum(
             cost * units
             for cost, units, source in zip(costs["unit_cost"], order, supplier)
             if source == name
         )
-        h.addConstr(spend <= float(cap))
-    h.minimize()
+        rows[name] = h.addConstr(spend <= float(cap))
+    if min_fill is not None:
+        allowed = (1 - min_fill) * demand.to_numpy().sum()
+        rows["min_fill"] = h.addConstr(h.qsum(shortages) <= float(allowed))
+    return h, order, rows
 
+
+def _minimize(h):
+    h.minimize()
     status = h.modelStatusToString(h.getModelStatus())
+    if status == "Infeasible":
+        raise Infeasible("No orders meet every limit")
     if status != "Optimal":
         raise RuntimeError(f"HiGHS stopped without an optimal order: {status}")
-    values = np.array(h.getSolution().col_value)[[x.index for x in order]]
-    orders = pd.Series(values.round().astype(int), index=stock.index, name="order")
-    return Solution(orders, sum(expected_costs(orders, stock, costs, demand)), status)
+    return status
