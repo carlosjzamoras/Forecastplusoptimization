@@ -5,10 +5,11 @@ order quantities. So far the repo contains the data step.
 
 ## Setup
 
-Needs Python 3.13.
+Needs Python 3.12 or 3.13. On macOS 11, use 3.12, because PyArrow has no 3.13
+build for it.
 
 ```
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
@@ -21,12 +22,19 @@ and put them in `data/raw/`:
 - `calendar.csv`
 - `sell_prices.csv`
 
-`data/` is git-ignored, so the M5 files stay on your machine.
+If they are already in another folder, leave them there and pass that folder to the
+build with `--raw-dir`. `data/` is git-ignored, so the M5 files stay on your machine.
 
 ## Build the clean data
 
 ```
 python -m src.data
+```
+
+Or, with the CSVs in another folder:
+
+```
+python -m src.data --raw-dir ~/Downloads/m5-forecasting-accuracy
 ```
 
 This writes `data/clean.parquet` for store CA_1 and 100 items, with one row per
