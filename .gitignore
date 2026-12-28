@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# M5 data: competition rules forbid redistributing it, so it never goes in git
+/data/
