@@ -1,8 +1,8 @@
 # Forecast-plus-optimize
 
 Forecasts retail demand on the public M5 data, then solves for the best weekly
-order quantities. So far the repo contains the data step, the baseline forecast and the
-LightGBM model.
+order quantities. So far the repo contains the data step, the baseline forecast, the
+LightGBM model and the order optimizer.
 
 ## Setup
 
@@ -176,6 +176,95 @@ The chosen settings were the roadmap's starting ones: 300 trees, learning rate 0
 31 leaves. They scored 1.576 on the tuning weeks, against 1.579 for the runner-up, so
 tuning made little difference.
 
+## Optimize the orders
+
+```
+python -m src.simulate
+```
+
+This reads `data/clean.parquet` and `data/forecasts.parquet`, so run the steps above first.
+It replays the 8 holdout weeks. Each way of ordering starts with the same stock, places one
+order a week, and carries its own leftovers into the next week:
+
+- **reorder rule**: order up to the four-week average plus safety stock, which is based on
+  how much the item's weekly sales varied over the last year. It doesn't use the model.
+- **forecast only**: order up to the level the LightGBM forecast says is worth stocking. If
+  the orders break a limit, shrink them all by the same share.
+- **optimizer**: the same forecast, but HiGHS chooses which orders to cut.
+
+The gap between the first two is what the forecast adds. The gap between the last two is what
+the optimizer adds, so with no limits they are the same. The comparison is printed for three
+sets of limits, and every order is written to `data/orders.parquet`.
+
+### Results
+
+Real M5 data, the same 100 items and 8 weeks as above. Figures are average dollars per week,
+and "filled" is the share of units sold that the stock covered.
+
+At the default holding cost, 25% of unit cost per week:
+
+| Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
+| --- | --- | --- | --- | --- | --- | --- |
+| None | 295.37 | 274.49 | 274.49 | -7.1% | 7 of 8 | 92.7% / 91.3% |
+| 100%: $1,874 and 1,203 units | 292.93 | 273.12 | 273.84 | -6.5% | 6 of 8 | 92.3% / 90.6% |
+| 80%: $1,499 and 963 units | 349.75 | 358.63 | 331.17 | -5.3% | 7 of 8 | 79.8% / 78.9% |
+
+At a holding cost of 5% (`--hold-rate 0.05`):
+
+| Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
+| --- | --- | --- | --- | --- | --- | --- |
+| None | 114.30 | 112.23 | 112.23 | -1.8% | 5 of 8 | 98.1% / 97.0% |
+| 100% | 127.50 | 124.86 | 115.71 | -9.2% | 7 of 8 | 94.6% / 94.4% |
+| 80% | 290.46 | 293.33 | 261.04 | -10.1% | 8 of 8 | 79.5% / 79.8% |
+
+The optimizer costs less than the rule in all six cases, but the reason changes:
+
+- **Without tight limits, the savings come from the forecast.** With no limits the optimizer
+  gives the same orders as the forecast alone. At the 100% limits with 25% holding it costs
+  $0.72 a week more than the forecast alone, which is too small to mean much over 8 weeks.
+- **With tight limits, the savings come from the optimizer.** At the 80% limits the forecast
+  alone costs more than the rule, by 2.5% at 25% holding and 1.0% at 5%. Choosing which
+  orders to cut, instead of cutting all of them equally, more than makes up for that.
+- **Cheaper doesn't mean fuller shelves.** The optimizer fills slightly less demand than the
+  rule in five of the six cases. It saves by holding less stock or by running short on items
+  with a lower margin.
+- **The plan underestimates large shortages.** At 5% holding with no limits, the optimizer
+  expected $8.04 of shortage and $68.85 of holding cost a week, and got $44.59 and $67.63. So
+  the whole gap is shortage, which means the high end of demand is too low. There are two
+  weaknesses there. Sales exceeded the 0.95 forecast in 7.6% of item-weeks instead of 5%. The
+  scenarios also stop just above that forecast, so the plan treats a bigger spike as
+  impossible. The first alone would raise shortage by about half, not more than five times, so
+  the second probably matters more, but the two haven't been measured separately. At 25%
+  holding the total gap is small, $274 against $261, because orders depend less on the high end.
+
+Eight weeks and one random starting stock is a short test, so treat small differences as noise.
+
+### The model
+
+For each item, `order` is a whole number, zero or more. Demand has 20 equally likely
+scenarios. In each one:
+
+- `short >= demand - stock - order`
+- `left >= stock + order - demand`
+
+HiGHS minimizes the average of `short_cost * short + hold_cost * left` over the scenarios,
+summed over all items. Total `unit_cost * order` stays within the budget and total `order`
+within the capacity.
+
+### Assumptions
+
+M5 has prices and sales, but no costs, stock or limits. All of these are assumed:
+
+| | Value | Change it with |
+| --- | --- | --- |
+| Unit cost | 60% of the latest price | `--cost-share` |
+| Shortage cost | the lost margin, price minus unit cost | follows `--cost-share` |
+| Holding cost | 25% of unit cost per leftover unit per week | `--hold-rate` |
+| Starting stock | random, between zero and one average week | `--seed` |
+| Budget and capacity | none, 100% and 80% of an average week of sales | `LIMIT_SHARES` in `src/simulate.py` |
+| Delivery | an order arrives before the next day's sales | |
+| Unmet demand | lost, not carried over | |
+
 ## Tests
 
 ```
@@ -218,3 +307,25 @@ The tests use a small synthetic dataset in the M5 format, generated by
   still counted in units.
 - **The quantiles are sorted after prediction.** Each is a separate model, so without this
   the 0.8 forecast could come out above the 0.95 one.
+- **The cost assumptions set the service level.** Stocking one more unit pays off until the
+  chance of not running short reaches `short_cost / (short_cost + hold_cost)`. With the
+  default costs that is 73%. A holding cost of 5% a week instead of 25% makes it 93%.
+- **Demand has 20 scenarios, not just the three forecasts.** With only q50, q80 and q95 as
+  scenarios, the best order at the default costs is exactly q80 for every item, and weeks
+  with sales below the median are never considered. Straight lines between the quantiles fix
+  both. Two parts are assumed: below the median, the spread mirrors the one above it, and
+  above q95, the last line carries on.
+- **Purchase cost is in the budget, not in the objective.** A leftover unit can still be sold
+  the week after, so buying it isn't a loss. Holding it is.
+- **Each week is optimized on its own.** The model doesn't plan ahead for a week when limits
+  will be tight, so it may miss savings from ordering early.
+- **Limits are a share of average sales, not of the unlimited order.** The roadmap set them at
+  80% of what an unlimited solve uses. In the first week that order is small, because there is
+  stock to use up, so 80% of it would fall well short of a normal week of sales.
+- **With one cost share for all items, a budget alone doesn't favor any item.** Each item
+  earns the same margin per dollar spent. The capacity limit does, because an expensive item
+  earns more per unit.
+- **The reorder rule gets a fair chance.** It uses the same costs to set its safety stock, and
+  when a limit cuts its orders, the room lost to rounding is handed back.
+- **Shortages are understated.** M5 records sales, not demand, so sales missed because the
+  shelf was empty are invisible.

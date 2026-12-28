@@ -28,3 +28,5 @@ jobs:
         run: python -m src.baseline --data data/sample/clean.parquet --out data/sample/baseline_backtest.parquet
       - name: Train and score the model on the synthetic sample
         run: python -m src.forecast --data data/sample/clean.parquet --out data/sample/forecasts.parquet
+      - name: Compare ordering costs on the synthetic sample
+        run: python -m src.simulate --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --out data/sample/orders.parquet
