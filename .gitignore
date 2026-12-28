@@ -224,3 +224,8 @@ __marimo__/
 
 # M5 data: competition rules forbid redistributing it, so it never goes in git
 /data/
+
+# Trained models and local MLflow runs
+/models/
+/mlflow.db
+/mlruns/
