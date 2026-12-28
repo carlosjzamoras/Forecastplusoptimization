@@ -105,6 +105,7 @@ def run(
     seed=0,
     policies=POLICIES,
     shape=CURVE,
+    limit_shares=LIMIT_SHARES,
 ):
     """Return one row per limit, way of ordering, forecast date and item."""
     units = daily_units(clean)
@@ -121,7 +122,7 @@ def run(
     stock_at_start = starting_stock(average, seed)
 
     rows = []
-    for limits, share in LIMIT_SHARES.items():
+    for limits, share in limit_shares.items():
         budget = capacity = None
         if share is not None:
             budget = share * (average * first_costs["unit_cost"]).sum()

@@ -11,3 +11,4 @@ mlflow>=3.10,<4
 # protobuf comes with MLflow. Version 7 is compiled for macOS 12, so stay on 6.
 protobuf<7
 highspy>=1.16,<2
+anthropic>=2.25,<3

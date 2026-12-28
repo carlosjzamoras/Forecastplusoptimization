@@ -1,0 +1,263 @@
+"""Plan one week's order, then see what a different limit would do to it.
+
+    python -m src.plan
+    python -m src.plan --cap S2=300 --budget 1200
+
+Everything goes through one function: solve(week, constraints) returns the orders,
+the planned cost and the status. No LLM is involved. src.agent adds one on top.
+"""
+
+import argparse
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.features import price_features
+from src.optimize import (
+    COST_SHARE,
+    HOLD_RATE,
+    Solution,
+    demand_scenarios,
+    expected_costs,
+    item_costs,
+    optimize_orders,
+)
+from src.simulate import OPTIMIZER, run
+
+# An assumption, because M5 doesn't name suppliers.
+SUPPLIERS = ("S1", "S2", "S3")
+
+# Budget and capacity before any change, as a share of an average week of sales.
+LIMIT_SHARE = 0.8
+
+
+@dataclass(frozen=True)
+class Constraints:
+    """The limits on one weekly order. None, or a missing supplier, means no limit."""
+
+    budget: float | None = None  # dollars, all suppliers together
+    capacity: float | None = None  # units, all suppliers together
+    supplier_caps: Mapping[str, float] = field(default_factory=dict)  # dollars
+
+    def with_cap(self, supplier, dollars):
+        return replace(self, supplier_caps={**self.supplier_caps, supplier: dollars})
+
+
+@dataclass(frozen=True)
+class Week:
+    """What is known when the order is placed, with one row per item."""
+
+    date: pd.Timestamp
+    stock: pd.Series
+    costs: pd.DataFrame
+    demand: pd.DataFrame
+    supplier: pd.Series
+    limits: Constraints  # before any change
+
+
+def assign_suppliers(items, seed=0):
+    """Give each item one supplier at random, in groups of about the same size."""
+    order = np.random.default_rng(seed).permutation(len(items))
+    return pd.Series(np.array(SUPPLIERS)[order % len(SUPPLIERS)], index=items, name="supplier")
+
+
+def load_week(
+    clean, forecasts, date=None, cost_share=COST_SHARE, hold_rate=HOLD_RATE, seed=0
+):
+    """Return the week that starts at `date`, by default the last forecast date.
+
+    The optimizer is replayed up to that date, so the stock is what its own earlier
+    orders and the real sales left over.
+    """
+    dates = forecasts["forecast_date"]
+    date = dates.max() if date is None else pd.Timestamp(date)
+    if not (dates == date).any():
+        known = ", ".join(f"{day:%Y-%m-%d}" for day in sorted(dates.unique()))
+        raise ValueError(f"No forecasts for {date:%Y-%m-%d}. Choose from {known}")
+    replay = run(
+        clean,
+        forecasts[dates <= date],
+        cost_share=cost_share,
+        hold_rate=hold_rate,
+        seed=seed,
+        policies=(OPTIMIZER,),
+        limit_shares={"limits": LIMIT_SHARE},
+    )
+    now = replay[replay["forecast_date"] == date].set_index("item_id")
+    forecast = forecasts[dates == date].set_index("item_id").loc[now.index]
+    price = price_features(clean)["price"].loc[date, now.index]
+    return Week(
+        date=date,
+        stock=now["stock"],
+        costs=item_costs(price, cost_share, hold_rate),
+        demand=demand_scenarios(forecast),
+        supplier=assign_suppliers(now.index),
+        limits=Constraints(now["budget"].iloc[0], now["capacity"].iloc[0]),
+    )
+
+
+def spend_by_supplier(week, orders):
+    return (orders * week.costs["unit_cost"]).groupby(week.supplier).sum()
+
+
+def fits(week, orders, constraints):
+    """Return whether the orders stay within every limit."""
+    spend = spend_by_supplier(week, orders)
+    used = [(spend.sum(), constraints.budget), (orders.sum(), constraints.capacity)]
+    used += [(spend[name], cap) for name, cap in constraints.supplier_caps.items()]
+    return all(limit is None or amount <= limit + 1e-6 for amount, limit in used)
+
+
+def solve(week, constraints, current=None):
+    """Return the cheapest orders within the limits, with their cost and status.
+
+    Several orders can be equally cheap. Pass the `current` orders to keep them when
+    nothing better exists, so that orders only change for a reason.
+    """
+    solution = optimize_orders(
+        week.stock,
+        week.costs,
+        week.demand,
+        constraints.budget,
+        constraints.capacity,
+        week.supplier,
+        constraints.supplier_caps,
+    )
+    if current is not None and fits(week, current, constraints):
+        cost = sum(expected_costs(current, week.stock, week.costs, week.demand))
+        if cost <= solution.expected_cost + 1e-6:
+            return Solution(current, cost, solution.status)
+    return solution
+
+
+def _use(amount, limit, money=True):
+    text = "${:,.2f}".format if money else "{:,.0f}".format
+    return text(amount) if limit is None else f"{text(amount)} of {text(limit)}"
+
+
+def plan_report(week, constraints, solution):
+    """Return the printed plan: planned cost, and how much of each limit is used."""
+    spend = spend_by_supplier(week, solution.orders)
+    lines = [
+        f"Planned cost: ${solution.expected_cost:,.2f} (an estimate)",
+        f"Total spend: {_use(spend.sum(), constraints.budget)}",
+        f"Total units: {_use(solution.orders.sum(), constraints.capacity, money=False)}",
+    ]
+    for name, amount in spend.items():
+        lines.append(f"Spend with {name}: {_use(amount, constraints.supplier_caps.get(name))}")
+    return "\n".join(lines)
+
+
+def change_report(week, before, after, constraints, n=10):
+    """Return the printed difference between two plans, all of it computed here."""
+    change = after.orders - before.orders
+    changed = change[change != 0]
+    if changed.empty:
+        return "No orders change. The current plan is still the cheapest within these limits."
+    spend = pd.DataFrame(
+        {
+            "before": spend_by_supplier(week, before.orders),
+            "after": spend_by_supplier(week, after.orders),
+        }
+    )
+    spend.loc["Total"] = spend.sum()
+    spend["change"] = spend["after"] - spend["before"]
+    items = pd.DataFrame(
+        {
+            "supplier": week.supplier,
+            "before": before.orders,
+            "after": after.orders,
+            "change": change,
+        }
+    ).loc[changed.abs().sort_values(ascending=False, kind="stable").index]
+    title = f"{len(changed)} of {len(change)} orders change"
+    if len(items) > n:
+        title += f". The {n} largest changes in units:"
+    else:
+        title += ":"
+    cost = after.expected_cost - before.expected_cost
+    return "\n".join(
+        [
+            plan_report(week, constraints, after),
+            "",
+            f"Planned cost goes from ${before.expected_cost:,.2f} to "
+            f"${after.expected_cost:,.2f} ({'+' if cost >= 0 else '-'}${abs(cost):,.2f})",
+            "",
+            "Spend by supplier:",
+            spend.rename_axis(None).to_string(float_format="{:,.2f}".format),
+            "",
+            title,
+            items.head(n).rename_axis(None).to_string(),
+        ]
+    )
+
+
+def add_week_options(parser):
+    parser.add_argument("--data", default="data/clean.parquet")
+    parser.add_argument("--forecasts", default="data/forecasts.parquet")
+    parser.add_argument("--date", help="forecast date to plan, by default the last one")
+
+
+def read_week(parser, args):
+    """Load the week named on the command line, or exit with a clear message."""
+    for path, step in {args.data: "src.data", args.forecasts: "src.forecast"}.items():
+        if not Path(path).is_file():
+            parser.exit(1, f"error: {path} not found, run python -m {step} first\n")
+    forecasts = pd.read_parquet(args.forecasts)
+    if "tail" not in forecasts:
+        parser.exit(
+            1, f"error: {args.forecasts} is out of date, run python -m src.forecast again\n"
+        )
+    try:
+        return load_week(pd.read_parquet(args.data), forecasts, args.date)
+    except ValueError as error:
+        parser.exit(1, f"error: {error}\n")
+
+
+def _cap(text):
+    supplier, _, dollars = text.partition("=")
+    if supplier not in SUPPLIERS:
+        raise argparse.ArgumentTypeError(f"use one of {', '.join(SUPPLIERS)}, as in S2=300")
+    return supplier, float(dollars)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Plan one week's order.")
+    add_week_options(parser)
+    parser.add_argument("--budget", type=float, help="most dollars to spend in total")
+    parser.add_argument("--capacity", type=float, help="most units to order in total")
+    parser.add_argument(
+        "--cap",
+        type=_cap,
+        action="append",
+        default=[],
+        metavar="S2=300",
+        help="most dollars to spend with one supplier, can be repeated",
+    )
+    args = parser.parse_args()
+    week = read_week(parser, args)
+    before = solve(week, week.limits)
+    print(f"Order for the week from {week.date:%Y-%m-%d}\n")
+    print(plan_report(week, week.limits, before))
+
+    constraints = week.limits
+    if args.budget is not None:
+        constraints = replace(constraints, budget=args.budget)
+    if args.capacity is not None:
+        constraints = replace(constraints, capacity=args.capacity)
+    for supplier, dollars in args.cap:
+        constraints = constraints.with_cap(supplier, dollars)
+    if constraints == week.limits:
+        return
+    try:
+        after = solve(week, constraints, before.orders)
+    except (ValueError, RuntimeError) as error:
+        parser.exit(1, f"error: {error}\n")
+    print(f"\nWith the new limits\n\n{change_report(week, before, after, constraints)}")
+
+
+if __name__ == "__main__":
+    main()
