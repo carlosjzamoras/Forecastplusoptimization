@@ -137,6 +137,45 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db
 
 then open http://127.0.0.1:5000.
 
+### Model scores
+
+The model beats the baseline on the holdout, with a mean pinball loss 6.1% lower. It uses
+the same items and weeks as the baseline scores above.
+
+| | Average + past errors | LightGBM | Change |
+| --- | --- | --- | --- |
+| Pinball loss, 0.5 | 2.248 | 2.085 | -7.3% |
+| Pinball loss, 0.8 | 1.780 | 1.664 | -6.5% |
+| Pinball loss, 0.95 | 0.791 | 0.775 | -2.0% |
+| **Pinball loss, mean** | **1.606** | **1.508** | **-6.1%** |
+| Coverage, 0.5 | 0.515 | 0.522 | |
+| Coverage, 0.8 | 0.792 | 0.797 | |
+| Coverage, 0.95 | 0.932 | 0.924 | |
+
+| Department | Baseline loss | Model loss | Change |
+| --- | --- | --- | --- |
+| FOODS_1 | 2.583 | 2.378 | -7.9% |
+| FOODS_2 | 1.002 | 0.969 | -3.3% |
+| FOODS_3 | 2.558 | 2.299 | -10.1% |
+| HOBBIES_1 | 1.677 | 1.710 | +1.9% |
+| HOBBIES_2 | 0.558 | 0.631 | +13.1% |
+| HOUSEHOLD_1 | 1.465 | 1.370 | -6.5% |
+| HOUSEHOLD_2 | 0.490 | 0.484 | -1.3% |
+
+Where it falls short:
+
+- **Hobbies:** it is worse than the baseline in both departments. HOBBIES_2 looks bad in
+  percent, but its items sell about 2.5 units a week, so the gap is 0.07 units.
+- **The 0.95 quantile:** the gain is small, and sales exceeded the forecast in 7.6% of
+  item-weeks instead of 5%. Orders based on it would run short a bit more often than
+  planned.
+- **Consistency:** it wins in 6 of 8 weeks and for 58 of 100 items, so the gain is an
+  average, not something every item sees.
+
+The chosen settings were the roadmap's starting ones: 300 trees, learning rate 0.05,
+31 leaves. They scored 1.576 on the tuning weeks, against 1.579 for the runner-up, so
+tuning made little difference.
+
 ## Tests
 
 ```
