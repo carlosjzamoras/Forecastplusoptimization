@@ -119,12 +119,13 @@ where the plain average is slightly better. By department, for average + past er
 python -m src.forecast
 ```
 
-This takes a few minutes. It trains LightGBM at the 0.5, 0.8 and 0.95 quantiles and compares it with the
-baseline on the same 8 holdout weeks. It works in two stages:
+This takes several minutes. It trains LightGBM at the 0.5, 0.8 and 0.95 quantiles and compares it with the
+baseline on the same 8 holdout weeks. It works in three stages:
 
 1. Six combinations of settings are scored on the 16 weeks before the holdout, and the
    one with the lowest mean pinball loss is chosen.
 2. The chosen settings are scored once on the holdout.
+3. The 0.95 forecast is [calibrated](#calibrate-the-high-forecasts) on the model's past errors.
 
 It prints the comparison overall, by department and by week, and says where the model is
 no better than the baseline. It writes the forecasts to `data/forecasts.parquet`, the
@@ -176,6 +177,46 @@ The chosen settings were the roadmap's starting ones: 300 trees, learning rate 0
 31 leaves. They scored 1.576 on the tuning weeks, against 1.579 for the runner-up, so
 tuning made little difference.
 
+These scores are for the model before calibration.
+
+### Calibrate the high forecasts
+
+Sales went above the 0.95 forecast in 7.6% of item-weeks instead of 5%, and the order model
+treated a spike much above it as impossible. `src/calibrate.py` corrects both with the
+model's own past errors, as part of `python -m src.forecast`:
+
+1. The chosen model forecasts each of the 52 weeks before the holdout, trained only on
+   earlier weeks. How far sales landed from its 0.95 forecast is a past error.
+2. **The 0.95 forecast is shifted** so that 95% of those past weeks would have been covered.
+   This is split conformal calibration. Each holdout date uses only errors from weeks that
+   had finished by then.
+3. **The tail is measured**: how big sales were, on average, in the past weeks that still went
+   above the shifted forecast. The order model uses this as its largest demand scenario.
+
+One shift is shared by all items, so it needs a unit that suits both fast and slow sellers.
+Three are compared on the 16 weeks before the holdout: plain units, the square root of the
+forecast, and the forecast's own range. The one with the lowest 0.95 pinball loss is used.
+
+The run prints coverage and loss before and after, and how many units per item and week the
+order model planned for above the 0.95 forecast against how many there were. In
+`data/forecasts.parquet`, `q95` and `tail` are the calibrated values, and `q95_raw` and
+`tail_raw` are the ones without the shift. The 0.5 and 0.8 forecasts don't change.
+
+Real M5 data, the same 100 items. The square root of the forecast was chosen, at a loss of
+0.812 against 0.814 and 0.818 for the other two:
+
+| | 16 earlier weeks, before | After | 8 holdout weeks, before | After |
+| --- | --- | --- | --- | --- |
+| Coverage, 0.95 | 0.926 | 0.958 | 0.924 | 0.950 |
+| Pinball loss, 0.95 | 0.825 | 0.812 | 0.775 | 0.755 |
+| Units above the forecast, planned | 0.040 | 0.279 | 0.042 | 0.283 |
+| Units above the forecast, actual | 0.390 | 0.305 | 0.338 | 0.250 |
+
+The last two rows are per item and week. Before, the order model planned for about an eighth
+of the units that sold above the forecast. Now it plans for about the right number: slightly
+too few in the earlier weeks and slightly too many in the holdout. Holdout coverage rose in
+every department. The lowest are HOBBIES_2 at 0.900 and HOUSEHOLD_1 at 0.931.
+
 ## Optimize the orders
 
 ```
@@ -196,9 +237,13 @@ The gap between the first two is what the forecast adds. The gap between the las
 the optimizer adds, so with no limits they are the same. The comparison is printed for three
 sets of limits, and every order is written to `data/orders.parquet`.
 
+A second table shows the optimizer with neither correction to the high end of demand, with
+the measured tail only, with the calibrated 0.95 forecast only, and with both. The main
+comparison uses both. The run takes a few minutes, because it solves all four versions.
+
 ### Results
 
-Real M5 data, the same 100 items and 8 weeks as above. Figures are average dollars per week,
+With the high forecasts calibrated. Real M5 data, the same 100 items and 8 weeks as above. Figures are average dollars per week,
 and "filled" is the share of units sold that the stock covered.
 
 At the default holding cost, 25% of unit cost per week:
@@ -207,15 +252,15 @@ At the default holding cost, 25% of unit cost per week:
 | --- | --- | --- | --- | --- | --- | --- |
 | None | 295.37 | 274.49 | 274.49 | -7.1% | 7 of 8 | 92.7% / 91.3% |
 | 100%: $1,874 and 1,203 units | 292.93 | 273.12 | 273.84 | -6.5% | 6 of 8 | 92.3% / 90.6% |
-| 80%: $1,499 and 963 units | 349.75 | 358.63 | 331.17 | -5.3% | 7 of 8 | 79.8% / 78.9% |
+| 80%: $1,499 and 963 units | 349.75 | 358.63 | 330.97 | -5.4% | 7 of 8 | 79.8% / 78.9% |
 
 At a holding cost of 5% (`--hold-rate 0.05`):
 
 | Limits | Reorder rule | Forecast only | Optimizer | Optimizer vs rule | Weeks better | Filled, rule / optimizer |
 | --- | --- | --- | --- | --- | --- | --- |
-| None | 114.30 | 112.23 | 112.23 | -1.8% | 5 of 8 | 98.1% / 97.0% |
-| 100% | 127.50 | 124.86 | 115.71 | -9.2% | 7 of 8 | 94.6% / 94.4% |
-| 80% | 290.46 | 293.33 | 261.04 | -10.1% | 8 of 8 | 79.5% / 79.8% |
+| None | 114.30 | 111.34 | 111.34 | -2.6% | 5 of 8 | 98.1% / 97.7% |
+| 100% | 127.50 | 126.05 | 115.81 | -9.2% | 7 of 8 | 94.6% / 94.2% |
+| 80% | 290.46 | 293.48 | 260.49 | -10.3% | 8 of 8 | 79.5% / 79.8% |
 
 The optimizer costs less than the rule in all six cases, but the reason changes:
 
@@ -228,14 +273,37 @@ The optimizer costs less than the rule in all six cases, but the reason changes:
 - **Cheaper doesn't mean fuller shelves.** The optimizer fills slightly less demand than the
   rule in five of the six cases. It saves by holding less stock or by running short on items
   with a lower margin.
-- **The plan underestimates large shortages.** At 5% holding with no limits, the optimizer
-  expected $8.04 of shortage and $68.85 of holding cost a week, and got $44.59 and $67.63. So
-  the whole gap is shortage, which means the high end of demand is too low. There are two
-  weaknesses there. Sales exceeded the 0.95 forecast in 7.6% of item-weeks instead of 5%. The
-  scenarios also stop just above that forecast, so the plan treats a bigger spike as
-  impossible. The first alone would raise shortage by about half, not more than five times, so
-  the second probably matters more, but the two haven't been measured separately. At 25%
-  holding the total gap is small, $274 against $261, because orders depend less on the high end.
+- **Calibration barely changed the real costs.** The largest change is $0.89 a week, at 5%
+  holding with no limits, where shortage fell from $44.59 to $33.59 and holding cost rose by
+  about as much. At 25% holding with no limits, the orders are identical.
+
+#### Planned against real cost
+
+The optimizer's planned cost, before and after both corrections to the high end of demand, in
+dollars per week:
+
+| Holding | Limits | Planned, before | Real, before | Planned, after | Real, after | Gap, before / after |
+| --- | --- | --- | --- | --- | --- | --- |
+| 25% | None | 260.76 | 274.49 | 318.13 | 274.49 | -5% / +16% |
+| 25% | 100% | 261.26 | 273.84 | 318.66 | 273.84 | -5% / +16% |
+| 25% | 80% | 328.43 | 331.17 | 386.02 | 330.97 | -1% / +17% |
+| 5% | None | 76.89 | 112.23 | 119.71 | 111.34 | -31% / +8% |
+| 5% | 100% | 85.83 | 115.71 | 137.65 | 115.81 | -26% / +19% |
+| 5% | 80% | 245.44 | 261.04 | 299.74 | 260.49 | -6% / +15% |
+
+The plan was too low and is now too high. It is much closer at 5% holding with no limits, and
+further off in the cases that looked accurate before. Those looked accurate because two errors
+cancelled out:
+
+- **Spikes were left out**, which made the plan too low. That is now fixed.
+- **Demand between the forecasts is filled in with straight lines**, and mirrored below the
+  median. Real demand is bunched low with a long upper tail, so straight lines put too much of
+  it far from the middle. In a simulation with perfectly known demand, this alone makes the
+  plan about 10% too high at 25% holding, and up to 3% too high at 5%.
+
+The rest is consistent with chance: in the same simulation, 8 weeks of shortage cost vary by
+13% at 25% holding and 30% at 5%. Until the fill-in is improved, treat planned costs as
+roughly 10% to 20% too high. Real costs and the comparison with the rule don't use them.
 
 Eight weeks and one random starting stock is a short test, so treat small differences as noise.
 
@@ -313,8 +381,19 @@ The tests use a small synthetic dataset in the M5 format, generated by
 - **Demand has 20 scenarios, not just the three forecasts.** With only q50, q80 and q95 as
   scenarios, the best order at the default costs is exactly q80 for every item, and weeks
   with sales below the median are never considered. Straight lines between the quantiles fix
-  both. Two parts are assumed: below the median, the spread mirrors the one above it, and
-  above q95, the last line carries on.
+  both. Below the median, the spread is assumed to mirror the one above it. Above q95, the
+  largest scenario is the measured tail.
+- **The two corrections do different jobs.** With no limits, the order depends on one scenario.
+  At 25% holding that is the 15th of 20, below q80, so neither correction changes the orders.
+  At 5% it is the 19th, just below q95, so the calibrated forecast does change them. The tail
+  is the 20th, so it only makes the expected shortage more realistic. With limits, the tail
+  can only swap one order for another that the plan rates as equally good.
+- **Calibration assumes the coming weeks resemble the past year.** The 95% holds on average
+  over all items and weeks, not for each item or department, so coverage is also printed by
+  department.
+- **The holdout is no longer untouched.** Calibration was added because of what the holdout
+  showed. Its settings come only from earlier weeks, but the same 8 weeks can't be a fully
+  independent test of it. The 16 weeks used to choose the unit are not one either.
 - **Purchase cost is in the budget, not in the objective.** A leftover unit can still be sold
   the week after, so buying it isn't a loss. Holding it is.
 - **Each week is optimized on its own.** The model doesn't plan ahead for a week when limits

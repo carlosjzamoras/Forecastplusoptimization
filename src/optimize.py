@@ -1,7 +1,7 @@
 """Choose whole-unit weekly orders that minimize expected cost, using HiGHS.
 
 For each item, the model weighs running short against having stock left over,
-across demand scenarios built from the q50, q80 and q95 forecasts. Spend and
+across demand scenarios built from the q50, q80, q95 and tail forecasts. Spend and
 total units can be capped.
 """
 
@@ -55,17 +55,27 @@ def demand_scenarios(forecasts, n=N_SCENARIOS):
     n equal slices of probability. Two parts are assumed:
 
     - Below the median, the spread mirrors the one above it, but not below zero.
-    - Above q95, the line from q80 to q95 carries on.
+    - Above q95, demand is spread evenly around `tail`, the average demand in weeks
+      that go above q95. If there is no `tail` column, the line from q80 to q95
+      carries on, which leaves out large spikes.
+
+    With the default n, the largest scenario is exactly `tail`.
 
     Demands are rounded, because sales come in whole units.
     """
     q50, q80, q95 = (forecasts[name].to_numpy(float) for name in ("q50", "q80", "q95"))
     if not ((0 <= q50) & (q50 <= q80) & (q80 <= q95)).all():
         raise ValueError("Forecasts must be sorted, not negative and not missing")
-    top = q95 + (q95 - q80) / 3
+    line = q95 + (q95 - q80) / 3
+    top = line
+    if "tail" in forecasts:
+        tail = forecasts["tail"].to_numpy(float)
+        if not (tail >= q95).all():
+            raise ValueError("The tail must not be below q95 or missing")
+        top = 2 * tail - q95
     known = [0, 0.05, 0.2, 0.5, 0.8, 0.95, 1]
     values = np.column_stack(
-        [2 * q50 - top, 2 * q50 - q95, 2 * q50 - q80, q50, q80, q95, top]
+        [2 * q50 - line, 2 * q50 - q95, 2 * q50 - q80, q50, q80, q95, top]
     ).clip(min=0)
     middles = (np.arange(n) + 0.5) / n
     demand = np.array([np.interp(middles, known, row) for row in values])

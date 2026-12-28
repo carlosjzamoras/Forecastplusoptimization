@@ -63,6 +63,25 @@ def test_scenarios_are_whole_and_not_negative():
     assert (demand == demand.round()).all(axis=None)
 
 
+def test_the_tail_only_changes_the_largest_scenario():
+    forecasts = pd.DataFrame({"q50": [10.0], "q80": [13.0], "q95": [16.0]})
+    without = demand_scenarios(forecasts)
+    with_tail = demand_scenarios(forecasts.assign(tail=30.0))
+    assert without.iloc[0, -1] == 17  # 16.5, rounded up
+    assert with_tail.iloc[0, -1] == 30
+    pd.testing.assert_frame_equal(without.iloc[:, :-1], with_tail.iloc[:, :-1])
+    # With more scenarios, demand above q95 still averages out to the tail.
+    many = demand_scenarios(forecasts.assign(tail=30.0), n=1000).iloc[0]
+    assert many.iloc[-50:].mean() == pytest.approx(30, abs=0.1)
+
+
+def test_a_bad_tail_is_an_error():
+    forecasts = pd.DataFrame({"q50": [10.0], "q80": [13.0], "q95": [16.0]})
+    for tail in (15.0, np.nan):
+        with pytest.raises(ValueError, match="tail must not be below q95"):
+            demand_scenarios(forecasts.assign(tail=tail))
+
+
 def test_bad_forecasts_are_an_error():
     for row in ([5, 4, 6], [-1, 2, 3], [1, 2, np.nan]):
         with pytest.raises(ValueError, match="Forecasts must be sorted"):

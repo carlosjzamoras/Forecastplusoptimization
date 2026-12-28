@@ -7,6 +7,7 @@ from src.backtest import backtest_dates, daily_units, next_week_units
 from src.features import FEATURES, build_features
 from src.forecast import (
     CANDIDATES,
+    calibration_dates,
     log_run,
     predict,
     rolling_forecasts,
@@ -88,6 +89,9 @@ def test_tuning_weeks_end_before_the_holdout(clean):
     assert len(tuning) == forecast.TUNING_WEEKS
     # The last tuning week ends on the first holdout forecast date.
     assert tuning[-1] + pd.Timedelta(days=7) == holdout[0]
+    past = calibration_dates(units)
+    assert len(past) == forecast.CALIBRATION_WEEKS
+    assert past[-1] == tuning[-1]
 
 
 def test_feature_values_by_hand(clean):
