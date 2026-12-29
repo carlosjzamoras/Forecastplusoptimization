@@ -134,7 +134,7 @@ def test_the_likely_range_stays_open_at_a_perfect_score():
     assert likely_range(5, 10) == pytest.approx((0.237, 0.763), abs=0.001)
 
 
-@pytest.mark.parametrize("path", FILES)
+@pytest.mark.parametrize("path", [*FILES, "evals/user.jsonl"])
 def test_every_case_can_be_passed(path):
     for case in read_cases(path):
         for expected in case.expect:
@@ -203,9 +203,10 @@ def run_main(monkeypatch, tmp_path, make, *args):
 
 
 def test_the_command_scores_a_file_and_saves_the_replies(monkeypatch, tmp_path, capsys):
-    out = run_main(monkeypatch, tmp_path, lambda: [change({"S2": 300})], "--repeats", "2")
+    out = run_main(monkeypatch, tmp_path, lambda: [change({"S2": 300})], "--repeats", "2", "--show-replies")
     shown = capsys.readouterr().out
     assert "Right in every run: 1 of 1 cases (100%)" in shown
+    assert shown.count('[right] [{"tool": "set_supplier_cap"') == 1  # the same reply twice
     assert "2,000,000 tokens in, 200,000 out, about $0.30" in shown
     assert len(json.loads(out.read_text())["cases"][0]["runs"]) == 2
 

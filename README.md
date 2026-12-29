@@ -480,8 +480,8 @@ A case is one line with what the user types and what should happen:
 `say` can be a list too, for a conversation, and then only the last reply is scored.
 `mention` is a word the reply has to contain, or a list of words of which one is enough.
 
-There are 44 cases to tune against and 14 in `evals/fresh.jsonl`, to be scored only once the
-tuning is done. To add another set, put it in a file of
+There are 44 cases to tune against, and two sets to be scored only once the tuning is done: 14
+in `evals/fresh.jsonl`, and 18 in `evals/user.jsonl` that the project's owner wrote. To add another set, put it in a file of
 its own:
 
 ```
@@ -539,6 +539,16 @@ were done about it:
 The other failing case declined an item's minimum and asked about the rest, which is right, but
 it said "the item" and not the item's name. Either is now accepted. That is a second change to the
 test and not to the assistant. For a fill rate for one supplier, a question is now accepted too.
+
+Third run, with 44 cases: all 44 were right in every run, with no wrong changes. The true rate
+could still be as low as 92%, and these are the cases that the prompt was tuned on. The prompt
+and the checks were frozen after this run.
+
+The owner's requests ask for things the assistant can't do yet, such as a supplier's minimum
+order, a change to the forecast or a stockout risk. So the expected result, set before the run,
+is that it says so and changes nothing. They are used as written, and those that name "supplier A"
+or "item x" are also used with names from the data. This set tests whether the assistant knows its limits, not
+whether it is useful for these requests.
 
 ### The week being planned
 

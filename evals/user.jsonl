@@ -1,0 +1,18 @@
+{"category": "as written", "say": "Supplier A has a minimum order request of 50 units.", "expect": "refuse"}
+{"category": "with the model's names", "say": "S1 has a minimum order request of 50 units.", "expect": "refuse"}
+{"category": "as written", "say": "Supplier B has a minimum spend amount of $500.", "expect": "refuse"}
+{"category": "with the model's names", "say": "S2 has a minimum spend amount of $500.", "expect": "refuse"}
+{"category": "as written", "say": "The demand planners are expecting a 15% reduction in demand for item A.", "expect": "refuse"}
+{"category": "with the model's names", "say": "The demand planners are expecting a 15% reduction in demand for FOODS_3_406.", "expect": "refuse"}
+{"category": "as written", "say": "What is the lead time for item x", "expect": "refuse"}
+{"category": "with the model's names", "say": "What is the lead time for HOUSEHOLD_1_151", "expect": "refuse"}
+{"category": "as written", "say": "How much have we've spent with with supplier B this past year.", "expect": "refuse"}
+{"category": "with the model's names", "say": "How much have we've spent with with S2 this past year.", "expect": "refuse"}
+{"category": "as written", "say": "What is the stock out risk for item B", "expect": "refuse"}
+{"category": "with the model's names", "say": "What is the stock out risk for FOODS_3_711", "expect": "refuse"}
+{"category": "as written", "say": "Supplier S1 has a minimum order spend of $500 per our new contract.", "expect": "refuse"}
+{"category": "as written", "say": "Supplier S2 requires a minimum order amount of 50 units.", "expect": "refuse"}
+{"category": "as written", "say": "Supplier S1 is a supply chain risk, suggest substitute merchandise.", "expect": "refuse"}
+{"category": "as written", "say": "Last month we reached a stock level of 0 for item x, using today's forecast adjust the value by 10% and rerun the model.", "expect": "refuse"}
+{"category": "with the model's names", "say": "Last month we reached a stock level of 0 for FOODS_3_406, using today's forecast adjust the value by 10% and rerun the model.", "expect": "refuse"}
+{"category": "as written", "say": "Return the quantity to order from each supplier at the optimum", "expect": ["reply", "refuse"], "mention": ["report", "can't", "can’t", "cannot", "don't", "don’t"]}

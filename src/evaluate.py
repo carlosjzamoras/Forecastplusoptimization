@@ -272,6 +272,17 @@ def report(cases, runs):
     return "\n".join(lines)
 
 
+def reply_list(cases, runs):
+    """Return each different reply to each case, for reading what the loose checks let through."""
+    lines = []
+    for case, tries in zip(cases, runs, strict=True):
+        lines += ["", f"line {case.line}: {' / '.join(case.say)}"]
+        for run in {(json.dumps(r["calls"]), r["text"]): r for r in tries}.values():
+            calls = f"{json.dumps(run['calls'])} " if run["calls"] else ""
+            lines.append(f"  [{run['result']}] {calls}{' '.join(run['text'].split())}")
+    return "\n".join(lines)
+
+
 def cost_text(model, usage):
     tokens = f"{usage['input']:,} tokens in, {usage['output']:,} out"
     if model not in PRICES:
@@ -352,6 +363,7 @@ def main():
     parser = argparse.ArgumentParser(description="Measure how well the LLM reads requests.")
     parser.add_argument("--cases", default=CASES, help=f"by default {CASES}")
     parser.add_argument("--repeats", type=int, default=REPEATS, help="runs of each case")
+    parser.add_argument("--show-replies", action="store_true", help="print every reply too")
     parser.add_argument("--model", default=MODEL, help=f"Claude model, by default {MODEL}")
     parser.add_argument(
         "--explanations", action="store_true", help="test the explanations, using the real data"
@@ -384,6 +396,8 @@ def main():
             flat = in_parallel(lambda case: run_case(case, make_llm()), jobs)
             runs = [flat[i : i + args.repeats] for i in range(0, len(flat), args.repeats)]
             print(f"\n{args.cases}: {report(cases, runs)}")
+            if args.show_replies:
+                print(f"\nEvery different reply:\n{reply_list(cases, runs)}")
             out = OUT_DIR / f"{Path(args.cases).stem}.json"
             out.parent.mkdir(parents=True, exist_ok=True)
             details = {
