@@ -132,12 +132,15 @@ def to_calls(limits):
     """Return the tool calls for what is expected, such as {"S2": 300, "fill": 0.95}.
 
     "S1 min spend", "S1 min units" and "FOODS_3_406 forecast" are changes too. "show orders",
-    "show stockout" and "show substitutes" are questions, with what they are about.
+    "show stockout" and "show substitutes" are questions, with what they are about. "show cost"
+    is always about the whole plan, so its value isn't used.
     """
     calls = []
     for name, value in limits.items():
         first, _, rest = name.partition(" ")
-        if name in SHOWS:
+        if name == "show cost":
+            calls.append(Call("", SHOWS[name], {}))
+        elif name in SHOWS:
             for one in [value] if isinstance(value, str) else value:
                 calls.append(Call("", SHOWS[name], {"about": one}))
         elif rest in PER_NAME:
@@ -225,10 +228,16 @@ def score(case, reply, limits):
 
 def run_case(case, llm):
     """Have the conversation, saying yes to each change on the way. Score the last reply."""
-    limits = START
+    limits, earlier = START, []
     try:
         for text in case.say[:-1]:
             reply = llm.ask(text)
+            earlier.append(
+                {
+                    "calls": [{"tool": call.name, **call.arguments} for call in reply.calls],
+                    "text": reply.text,
+                }
+            )
             if not reply.calls:
                 continue
             changes, questions = split_calls(reply.calls)
@@ -248,6 +257,8 @@ def run_case(case, llm):
         return {"result": NO_REPLY, "calls": [], "text": str(error)}
     calls = [{"tool": call.name, **call.arguments} for call in reply.calls]
     run = {"result": score(case, reply, limits), "calls": calls, "text": reply.text}
+    if earlier:
+        run["earlier"] = earlier  # a wrong start explains many wrong ends
     if split_calls(reply.calls)[0] and (left_out := names_left_out(case.say[-1], reply.calls)):
         run["warned"] = left_out  # the chat shows a warning, but the score stays the same
     return run
@@ -334,6 +345,9 @@ def report(cases, runs):
                     f"  got:      {json.dumps(failed[0]['calls']) if failed[0]['calls'] else ''}"
                     f" {failed[0]['text']}".rstrip(),
                 ]
+                for step in failed[0].get("earlier", []):
+                    calls = json.dumps(step["calls"]) if step["calls"] else ""
+                    lines.append(f"  earlier:  {calls} {step['text']}".rstrip())
                 warned = sum("warned" in run for run in failed)
                 if warned:
                     lines.append(f"  the chat warns about it in {warned} of these")

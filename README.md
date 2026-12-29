@@ -392,6 +392,7 @@ What it can answer about the current plan, without a confirmation because nothin
 | --- | --- |
 | Units and dollars to order | `how much do we order from each supplier?` |
 | Stockout risk | `what is the stockout risk for FOODS_3_711?` |
+| Planned cost and spend, before and after | `how much did that cost us?` |
 | Possible substitutes | `S1 is a supply risk, suggest substitutes` |
 
 `src/answers.py` computes these answers and Claude never sees them. One message can hold changes
@@ -544,12 +545,12 @@ A case is one line with what the user types and what should happen:
 
 `expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share, or
 `S1 min spend`, `S1 min units` and `FOODS_3_406 forecast` in percent), a question for the code
-(`show orders`, `show stockout` or `show substitutes`, with what it is about), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
+(`show orders`, `show stockout` or `show substitutes`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
 `say` can be a list too, for a conversation, and then only the last reply is scored.
 `mention` is a word the reply has to contain, or a list of words of which one is enough. `avoid`
 is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
-There are 106 cases to tune against. They include the two sets that were held out until the
+There are 112 cases to tune against. They include the two sets that were held out until the
 first final score below, because their results have been read since. A new held-out set goes in a file of
 its own, and is scored only once the tuning is done:
 
@@ -573,7 +574,8 @@ the first or second try. It needs the data, because it explains real changes to 
 #### Results before supplier minimums, forecast changes and questions
 
 These are for the version with four tools. Its tuned set had 44 cases, and the held-out ones
-were in `evals/fresh.jsonl` and `evals/user.jsonl`. The version with ten tools has not been scored yet.
+were in `evals/fresh.jsonl` and `evals/user.jsonl`. The results of the version with
+more tools come after them.
 
 First run, Claude Haiku 5.5 on 2026-12-29, 40 cases with three runs each: 37 cases were right in
 every run (92%, and the true rate could be 80% to 97%), and none of the 120 runs led to a wrong
@@ -649,6 +651,22 @@ with `avoid`:
 Failure types seen over all runs: dropping part of a request, using a limit on the whole order in
 place of one on a supplier, helping with something off topic, and pointing to information that
 isn't there. The first three were fixed during tuning.
+
+#### Results with supplier minimums, forecast changes and questions
+
+First run, Claude Haiku 5.5 on 2026-12-29, 106 cases with three runs each: 103 were right in every run
+(97%, and the true rate could be 92% to 99%), and none of the 318 runs led to a wrong change. It
+cost $0.13. None of the lead time, past stock and past spend requests pointed to the report.
+What failed:
+
+| Request | What happened | What changed |
+| --- | --- | --- |
+| "S2 has a minimum spend amount of $500." | It asked whether to set it (2 of 3 runs) | The prompt: a stated limit is a request |
+| "S1 has a $500 minimum", then "Drop the minimum for S1 to zero" | It passed on the zero, but no minimum was in place, most likely because it had asked in the first step too (3 of 3) | The same, and the report now shows the earlier steps |
+| "cap s2 at $300", then "How much did that cost us?" | It showed the orders, not the cost (3 of 3) | A new tool that shows the cost before and after |
+
+The expected answer of the last one changed with the tool: before, it was a reply that points to
+the report. Six cases were added, so the next run has 112.
 
 ### The week being planned
 

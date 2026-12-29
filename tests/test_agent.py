@@ -315,6 +315,21 @@ def test_questions_are_answered_after_the_change(week):
     assert "in place. The user has seen the answers" in llm.answers[0][0]
 
 
+def test_the_cost_of_the_last_change_is_answered(week):
+    cost = Reply(calls=[Call("1", "show_cost", {})])
+    llm = FakeLLM(cost, Reply(calls=[cap(40)]), cost, Reply(calls=[cap(30)]), cost)
+    first = solve(week, week.limits).expected_cost
+    second = solve(week, week.limits.with_cap("S2", 40)).expected_cost
+    _, plan, shown = talk(week, llm, "cost?", "a", "y", "cost?", "b", "y", "cost?")
+    one, two, three = shown.split("(an estimate of what")[1:]
+    assert "Nothing has been changed yet" in one
+    assert f"Before the last change: planned cost ${first:,.2f} (+$" in two
+    assert "With the original limits" not in two
+    more = round(plan.expected_cost, 2) - round(second, 2)
+    assert f"Before the last change: planned cost ${second:,.2f} (+${more:,.2f} now)" in three
+    assert f"With the original limits: planned cost ${first:,.2f}" in three
+
+
 def test_a_question_about_an_unknown_name_changes_nothing(week):
     llm = FakeLLM(Reply(calls=[cap(40), show("stockout", "item B")]))
     constraints, _, shown = talk(week, llm, "cap S2 at 40, and the risk for item B?")

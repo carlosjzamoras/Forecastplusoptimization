@@ -113,6 +113,17 @@ def test_planner_requests_get_the_right_score(expect, reply, outcome):
     assert score(Case(1, "x", ["Is FOODS_3_406 ok?"], expect), reply, START) == outcome
 
 
+def test_a_failed_conversation_shows_how_it_started():
+    say = ["S1 has a $500 minimum", "Drop the minimum for S1 to zero"]
+    case = Case(1, "x", say, [{"S1 min spend": 0}])
+    zero = change({"S1 min spend": 0})
+    assert run_case(case, FakeLLM(change({"S1 min spend": 500}), zero))["result"] == RIGHT
+    # If the first step only got a question, there is no minimum to drop.
+    run = run_case(case, FakeLLM(Reply("Shall I set it?"), zero))
+    assert run["result"] == MISSED
+    assert "earlier:   Shall I set it?" in report([case], [[run]])
+
+
 def test_a_reply_that_points_to_the_wrong_place_fails():
     case = Case(1, "x", ["lead time?"], ["refuse"], avoid=("report has",))
     assert score(case, Reply("I can't. The report has it."), START) == WRONG_REPLY

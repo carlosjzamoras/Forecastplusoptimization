@@ -192,6 +192,43 @@ def substitute_answer(week, plan, name):
     return "\n".join([title, *lines, NO_NAMES])
 
 
+def cost_answer(week, now, previous, original):
+    """Return what the plan costs, next to the one before the last change and the first one.
+
+    Each is a pair of limits and plan. `previous` is None if nothing was changed yet.
+    """
+    limits, plan = now
+    spend = (plan.orders * week.costs["unit_cost"]).sum()
+    lines = [
+        f"Planned cost: {money(plan.expected_cost)} (an estimate of what running short and "
+        "leftover stock cost this week)",
+        f"Spend on the order: {money(spend)}",
+    ]
+    others = [("Before the last change", previous)]
+    if previous and previous[0] != original[0]:
+        others.append(("With the original limits", original))
+    for name, pair in others:
+        if pair is None:
+            continue
+        then, old = pair
+        was = (old.orders * week.costs["unit_cost"]).sum()
+        line = f"{name}: planned cost {money(old.expected_cost)}"
+        line += f" ({_difference(plan.expected_cost, old.expected_cost)} now)"
+        line += f", spend {money(was)} ({_difference(spend, was)} now)"
+        if then.forecast_changes != limits.forecast_changes:
+            line += ". The forecast was different too, which is part of the difference"
+        lines.append(line)
+    if previous is None:
+        lines.append("Nothing has been changed yet, so there is no other plan to compare with.")
+    return "\n".join(lines)
+
+
+def _difference(now, before):
+    # Rounded first, so that it always matches the two figures shown.
+    change = round(now, 2) - round(before, 2)
+    return f"{'+' if change >= 0 else '-'}{money(abs(change))}"
+
+
 def answer(question, week, constraints, plan, name):
     """Return the answer to "orders", "stockout" or "substitutes" about a name."""
     if question == "orders":

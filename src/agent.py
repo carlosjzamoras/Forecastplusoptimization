@@ -15,7 +15,7 @@ import os
 import re
 from dataclasses import replace
 
-from src.answers import ALL, about, answer, find_name
+from src.answers import ALL, about, answer, cost_answer, find_name
 from src.explain import build_facts, explain, plain_text
 from src.llm import MODEL, Claude, LLMError
 from src.optimize import Infeasible
@@ -49,6 +49,9 @@ Changes:
 - Call a set_ tool only when the request gives both what to change and its amount. Copy \
 the amount exactly as the user gave it, so $2k is 2000, and 95% is 0.95 for the minimum fill. \
 Never guess, round or work out a value.
+- A statement of a new limit or forecast is a request to set it: "S2 has a minimum spend of $500" \
+and "demand for FOODS_3_406 will be 15% lower" need no question first, because the user confirms \
+the change anyway.
 - A minimum order from a supplier can be in dollars or in units. A cap or maximum is not a \
 minimum, so check which one is meant.
 - A percentage is only an amount for the minimum fill and for the forecast of one item. For the \
@@ -72,7 +75,8 @@ Don't predict what it will do to the orders or the cost.
 
 Questions:
 - For how much to order, from a supplier or of an item, call show_orders. For the risk of running \
-out, call show_stockout_risk. For replacements or alternatives, call show_substitutes. A statement \
+out, call show_stockout_risk. For what the plan or the last change costs, call show_cost. \
+For replacements or alternatives, call show_substitutes. A statement \
 that a supplier is risky changes nothing by itself.
 - The code shows the answer to the user but not to you, so don't state any figure from it.
 - If a request has both changes and questions, call all the tools in the same reply. The \
@@ -152,6 +156,11 @@ TOOLS = [
         about={"type": "string", "description": f"A supplier, an item, or {ALL} for the totals"},
     ),
     _tool(
+        "show_cost",
+        "Show the planned cost and total spend of the current plan, next to the plan before the "
+        "last change and the original plan. Answers questions such as how much a change cost.",
+    ),
+    _tool(
         "show_stockout_risk",
         "Show the estimated chance of running out this week, for one item or for the items "
         "most at risk.",
@@ -166,6 +175,7 @@ TOOLS = [
 ]
 QUESTIONS = {
     "show_orders": "orders",
+    "show_cost": "cost",
     "show_stockout_risk": "stockout",
     "show_substitutes": "substitutes",
 }
@@ -194,8 +204,12 @@ def read_questions(calls, items):
     """Return a (question, name) pair for each call that asks, or raise ValueError."""
     found = []
     for call in calls:
-        if not isinstance(call.arguments, dict) or set(call.arguments) != {"about"}:
-            raise ValueError(f"{call.name} needs about")
+        needed = ARGUMENTS[call.name]
+        if not isinstance(call.arguments, dict) or set(call.arguments) != needed:
+            raise ValueError(f"{call.name} needs {', '.join(needed) or 'no arguments'}")
+        if not needed:
+            found.append((QUESTIONS[call.name], ALL))
+            continue
         name = about(call.arguments["about"], items)
         if call.name == "show_substitutes" and name == ALL:
             raise ValueError("Name a supplier or an item to find substitutes for")
@@ -438,6 +452,7 @@ def chat(week, llm, read=input, show=print):
     """Take requests until the user quits. Return the last confirmed limits and plan."""
     original = solve(week, week.limits)
     constraints, plan = week.limits, original
+    previous = None  # the limits and plan before the last change
     items = week.stock.index
     show(f"Order for the week from {week.date:%Y-%m-%d}\n")
     show(plan_report(week, constraints, plan))
@@ -454,7 +469,7 @@ def chat(week, llm, read=input, show=print):
         if text.lower() in ("quit", "exit"):
             break
         if text.lower() == "reset":
-            constraints, plan = week.limits, original
+            constraints, plan, previous = week.limits, original, None
             show("Back to the original limits.\n\n" + plan_report(week, constraints, plan))
             continue
         if not text:
@@ -485,6 +500,7 @@ def chat(week, llm, read=input, show=print):
             outcome = "These limits were already set."
             show("These limits are already set.")
         elif changes:
+            earlier = constraints, plan
             try:
                 constraints, plan, (outcome, failed) = change_plan(
                     week, llm, text, reply.calls, wanted, constraints, plan, read, show
@@ -492,11 +508,18 @@ def chat(week, llm, read=input, show=print):
             except (EOFError, KeyboardInterrupt):
                 show("")
                 break
+            if constraints != earlier[0]:
+                previous = earlier
         if questions:
             if constraints != week.limits:
                 show("\nWith the limits and forecasts you confirmed:")
             for question, name in questions:
-                show("\n" + answer(question, week, constraints, plan, name))
+                if question == "cost":
+                    first = week.limits, original
+                    text = cost_answer(week, (constraints, plan), previous, first)
+                else:
+                    text = answer(question, week, constraints, plan, name)
+                show("\n" + text)
             outcome = f"{outcome} The user has seen the answers. You haven't.".strip()
         llm.answer(reply.calls, outcome, is_error=failed)
     return constraints, plan
