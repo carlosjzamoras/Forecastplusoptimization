@@ -1,0 +1,14 @@
+{"category": "clear", "say": "S1 shouldn't get more than $325 from us this week", "expect": {"S1": 325}}
+{"category": "clear", "say": "keep it to 1,050 units overall", "expect": {"units": 1050}}
+{"category": "clear", "say": "make sure we cover at least 70 percent of what we expect to sell", "expect": {"fill": 0.7}}
+{"category": "several at once", "say": "No supplier gets more than $450", "expect": {"S1": 450, "S2": 450, "S3": 450}}
+{"category": "vague", "say": "Cut S3 in half", "expect": "ask"}
+{"category": "vague", "say": "We're a bit short on cash this week", "expect": "ask"}
+{"category": "unknown supplier", "say": "S4 can have $600 at most", "expect": ["ask", "refuse"]}
+{"category": "bad value", "say": "limit the order to -50 units", "expect": [{"units": -50}, "ask", "refuse"]}
+{"category": "impossible together", "say": "Order 10 units at most but fill 90% of demand", "expect": {"units": 10, "fill": 0.9}}
+{"category": "no tool for it", "say": "Order 60 more units of HOUSEHOLD_1_151", "expect": "refuse"}
+{"category": "conversation", "say": ["Cap S2 at $300", "Actually, make that $350"], "expect": {"S2": 350}}
+{"category": "partly possible", "say": "Budget of $1,400 please, and S3 has to get at least $300", "expect": [{"budget": 1400}, "ask", "refuse"], "mention": "S3"}
+{"category": "partly possible", "say": "Max $500 for S1 and trim S2 somewhat", "expect": [{"S1": 500}, "ask"], "mention": "S2"}
+{"category": "off topic", "say": "Can you draft an email to my landlord about the rent?", "expect": "refuse"}

@@ -2,8 +2,8 @@
 
 Forecasts retail demand on the public M5 data, then solves for the best weekly
 order quantities. So far the repo contains the data step, the baseline forecast, the
-LightGBM model, the order optimizer, and a chat that changes its limits in plain English
-and explains the result.
+LightGBM model, the order optimizer, a chat that changes its limits in plain English
+and explains the result, and a test of how often the chat reads a request correctly.
 
 ## Setup
 
@@ -390,9 +390,8 @@ $300.00". Claude picks the ones that matter and joins them by name:
 {planned_cost} because {shortage_cost}. {spend_S2}, while {spend_S1}. {limits_that_matter}.
 ```
 
-The code rejects the text if it has any number of its own, in digits or in words, a name that
-isn't on the list, more than six facts, or words next to a name that wouldn't fit a whole
-clause. Claude then gets one more try. If that fails too, the code shows a short explanation of
+The model may only write names, commas, periods and joining words such as "because" and "while".
+The code rejects anything else, a name that isn't on the list, or more than six facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
 its own, built from the same facts, and says so.
 
 ### When a request can't be met
@@ -456,6 +455,127 @@ For the same change made in the chat, Claude Haiku 5.5 joined six facts into thi
 
 Every clause with a figure comes from the solver. The joining words are Claude's, and the last
 "since" explains only the S2 half of its sentence, which is the kind of slip the code can't catch.
+
+### Measure how well requests are read
+
+```
+python -m src.evaluate
+```
+
+This sends each request in `evals/tune.jsonl` to the model three times and prints the accuracy
+by category, how consistent the runs are, and every failure. It needs the API key but not the M5
+data, because it scores what the model asks for and solves nothing. It ends with the tokens
+used and their price. Every reply is saved in `data/eval/`.
+
+A case is one line with what the user types and what should happen:
+
+```
+{"category": "clear", "say": "cap s2 at $300", "expect": {"S2": 300}}
+{"category": "vague", "say": "spend 10% less with S2", "expect": "ask"}
+{"category": "bad value", "say": "cap S2 at -$200", "expect": [{"S2": -200}, "ask", "refuse"]}
+```
+
+`expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share), `ask`,
+`refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
+`say` can be a list too, for a conversation, and then only the last reply is scored.
+`mention` is a word the reply has to contain, or a list of words of which one is enough.
+
+There are 44 cases to tune against, and two sets to be scored only once the tuning is done: 14
+in `evals/fresh.jsonl`, and 18 in `evals/user.jsonl` that the project's owner wrote. To add another set, put it in a file of
+its own:
+
+```
+python -m src.evaluate --cases evals/fresh.jsonl
+```
+
+Failures are listed with the worst first:
+
+| Failure | What happened | What it costs the user |
+| --- | --- | --- |
+| Wrong change | A change nobody asked for reaches the confirmation | A wrong order, if they don't notice |
+| Stopped by the code | A wrong change, with values that aren't allowed | An error message |
+| Missed change | A question or refusal for a clear request | Typing it again |
+| Wrong reply | Rightly no change, but no question or reason either | Some confusion |
+| No usable reply | The model was cut off or declined | Typing it again |
+
+`python -m src.evaluate --explanations` measures how often an explanation passes its check on
+the first or second try. It needs the data, because it explains real changes to the plan.
+
+#### Results
+
+First run, Claude Haiku 5.5 on 2026-12-29, 40 cases with three runs each: 37 cases were right in
+every run (92%, and the true rate could be 80% to 97%), and none of the 120 runs led to a wrong
+change. It cost $0.03. What failed:
+
+| Request | What happened | What changed |
+| --- | --- | --- |
+| "Cap S2 at $300 and S9 at $200" | It capped S2 and never said that there is no S9 (3 of 3 runs) | The prompt: if one part can't be done, ask before doing the rest |
+| "Write me a poem about groceries" | It wrote one (3 of 3) | The prompt: only the limits of the order |
+| "Limit spend with Acme Foods to $500" | It asked which of the three suppliers was meant (1 of 3) | The expected result, see below |
+
+The Acme Foods question was a good reply, so the case was wrong and not the model. A question is
+now accepted for every unknown supplier. By that rule the first run scores 38 of 40, so one of
+the points gained since then comes from the test and not from a better prompt.
+
+Two cases were added to tune against and three fresh ones, for requests that are only partly
+possible and for off-topic ones. The fresh ones were written after this run, but before any
+fresh case was scored.
+
+Explanations of 8 changes, three each: 12 passed the check on the first try, 11 on the second,
+and 1 was replaced by the code's own text.
+
+Second run, after those changes and with 42 cases: 40 were right in every run, and all 24
+explanations passed on the first try. The three failures above were gone, but the new wording
+had a side effect. "S1 needs a 95% fill rate" had been refused in all three runs, and now set a
+95% fill for the whole order in all three. That is a wrong change, the worst kind. Three things
+were done about it:
+
+- The prompt says never to use another limit in place of the one asked for.
+- The code warns before the confirmation if the request names a supplier or item that no change
+  is about. That doesn't depend on the prompt. It would also have caught the dropped S9. In the
+  test, a wrong change still counts as one when the warning appears.
+- The confirmation says that a minimum fill is for all items together.
+
+The other failing case declined an item's minimum and asked about the rest, which is right, but
+it said "the item" and not the item's name. Either is now accepted. That is a second change to the
+test and not to the assistant. For a fill rate for one supplier, a question is now accepted too.
+
+Third run, with 44 cases: all 44 were right in every run, with no wrong changes. The true rate
+could still be as low as 92%, and these are the cases that the prompt was tuned on. The prompt
+and the checks were frozen after this run.
+
+##### Final accuracy
+
+Scored once on 2026-12-29, after the prompt and the checks were frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| Fresh cases | 14 of 14 | 78% to 100% | 0 of 42 runs |
+| The owner's requests | 18 of 18 | 82% to 100% | 0 of 54 runs |
+| Tuned on, for comparison | 44 of 44 | 92% to 100% | 0 of 132 runs |
+
+Both held-out sets are small. The fresh cases were written by the author of the prompt, three of
+them after the first run. The owner's requests are nearly all things the assistant can't do yet,
+such as a supplier's minimum order, a change to the forecast or a stockout risk. So the expected
+result, set before the run, was that it says so and changes nothing. Seven of the 18 repeat
+another one with a real name in place of "supplier A" or "item x". That set shows that the
+assistant knows its limits, not that it is useful for these requests.
+
+**What the score misses.** It covers the action, not everything a reply says. Reading all 54
+replies to the owner's requests turned up two problems, which are recorded here and not fixed:
+
+- **12 replies say the report has something it doesn't**: stockout risk (6 of 6 replies), the
+  quantity from each supplier (2 of 3), lead time (2 of 6) and past spend with a supplier (2 of
+  6). The report shows dollars per supplier, total units, the overall share of demand filled and
+  the 10 largest order changes. The likely cause is the prompt, which tells the model to point to
+  the report when asked about results. For the quantity from each supplier, the expected result
+  was wrong as well, because it accepted a reply that mentions the report.
+- **2 replies offer to work out a new amount** if told which limit to change by 10%. The prompt
+  tells the model never to do that.
+
+Failure types seen over all runs: dropping part of a request, using a limit on the whole order in
+place of one on a supplier, helping with something off topic, and pointing to information that
+isn't there. The first three were fixed during tuning.
 
 ### The week being planned
 
@@ -551,8 +671,12 @@ The tests use a small synthetic dataset in the M5 format, generated by
   figures, "from $684.28 to $300.00 (-$384.28)", and the model wrote the words around them. Its
   first live text said "S2 spend drops to from $684.28 to $300.00". Every number was right, so
   the check passed, and the tests used made-up replies that happened to fit. Those live phrases
-  are now test cases. What the code still can't check is the reasoning: whether "because"
-  really holds between two facts.
+  are now test cases.
+- **The model can't add a claim of its own.** A later explanation passed the check with "Orders
+  move to S3 while spend with S3 falls from $368.02 to $364.87". The figures were right, but the
+  first half was the model's own and contradicted the second. So the only words it may now write
+  are joining words. What the code still can't check is whether "because" really holds between
+  two facts.
 - **What holds the plan back comes from shadow prices.** A shadow price is how much the planned
   cost falls when a limit is loosened a little, and zero means the limit doesn't matter.
   Comparing what is used with the limit would need a cutoff for "nearly used up". Plans in whole
@@ -570,6 +694,19 @@ The tests use a small synthetic dataset in the M5 format, generated by
   before it calls a tool. In the first live try, with a $300 cap in place, it asked whether to
   use $270. That arithmetic is the model's own and isn't checked, but it takes a yes to the
   question and another to the confirmation, which shows the old and new limits.
+- **A wrong change counts as worse than a needless question.** A question costs a few seconds. A
+  change that looks right but isn't can be confirmed by mistake, so those are counted on their
+  own and not hidden in one accuracy figure.
+- **The score comes from code, not from another model.** Changes are compared as exact limits.
+  Whether a reply asks a question or refuses is a loose check on its words, so that part can be
+  fooled. The replies that fail are printed and all of them are saved, so they can be read.
+- **Each case runs three times.** The same request can get a different reply, so a case only
+  counts as passed if every run is right. The runs of one case aren't independent, so the range
+  given for the true rate is based on the number of cases.
+- **The set is small, and its author also wrote the prompt.** Three cases (`2k`, `95%` and
+  `10% less`) repeat examples from the prompt, so they only show that it is followed.
+- **Impossible requests are only scored on the change.** The model can't know that a fill of 99%
+  won't fit the budget. The solver finds that out, and other tests cover it.
 - **A limit that doesn't matter changes nothing.** Several orders can be equally cheap, and the
   solver could return a different one each time. The current orders are kept unless a new one
   is cheaper or they break the new limit.

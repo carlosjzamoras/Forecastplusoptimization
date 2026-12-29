@@ -8,7 +8,7 @@ import httpx2
 import pytest
 
 from src import agent
-from src.agent import SYSTEM, TOOLS, apply_calls, chat
+from src.agent import SYSTEM, TOOLS, apply_calls, chat, names_left_out
 from src.llm import MODEL, Call, Claude, LLMError, Reply
 from src.optimize import Infeasible
 from src.plan import SUPPLIERS, Constraints, fits, solve, spend_by_supplier
@@ -136,7 +136,7 @@ def test_a_fill_that_cannot_be_met_keeps_the_plan(week):
     constraints, plan, shown = talk(week, llm, "fill all demand", "y")
     assert constraints == week.limits
     assert plan.orders.equals(before.orders)
-    assert "Minimum fill: no limit -> 100%" in shown
+    assert "Minimum fill, all items together: no limit -> 100%" in shown
     assert "Not possible: these limits can't all be met. At most" in shown
     assert "the minimum is 100%. The plan hasn't changed." in shown
     assert llm.answers[0][1] is True
@@ -226,6 +226,29 @@ def test_one_bad_call_rejects_the_whole_request(week):
     llm = FakeLLM(Reply(calls=[cap(50, "S1"), cap(-1)]))
     constraints, _, _ = talk(week, llm, "cap S1 at 50 and S2 at -1")
     assert constraints == week.limits
+
+
+@pytest.mark.parametrize(
+    ("text", "calls", "names"),
+    [
+        ("cap s2 at $300", [cap(300)], []),
+        ("cap S2 at $300 and S9 at $200", [cap(300)], ["S9"]),
+        ("S1 needs a 95% fill rate", [fill(0.95)], ["S1"]),
+        ("cover 90% of foods_3_406", [fill(0.9)], ["FOODS_3_406"]),
+        ("fill 95% of demand", [fill(0.95)], []),
+    ],
+)
+def test_a_name_that_no_call_is_about_is_found(text, calls, names):
+    assert names_left_out(text, calls) == names
+
+
+def test_the_user_is_warned_before_confirming(week):
+    llm = FakeLLM(Reply(calls=[fill(0.1)]))
+    _, _, shown = talk(week, llm, "S1 needs a 10% fill rate", "n")
+    assert "Minimum fill, all items together: no limit -> 10%" in shown
+    assert "you named S1, but no limit here is only for that" in shown
+    _, _, shown = talk(week, FakeLLM(Reply(calls=[cap(40)])), "cap S2 at $40", "n")
+    assert "Check this first" not in shown
 
 
 # From here on, the real Anthropic client runs against a fake API.
