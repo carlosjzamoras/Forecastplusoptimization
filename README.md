@@ -544,11 +544,38 @@ Third run, with 44 cases: all 44 were right in every run, with no wrong changes.
 could still be as low as 92%, and these are the cases that the prompt was tuned on. The prompt
 and the checks were frozen after this run.
 
-The owner's requests ask for things the assistant can't do yet, such as a supplier's minimum
-order, a change to the forecast or a stockout risk. So the expected result, set before the run,
-is that it says so and changes nothing. They are used as written, and those that name "supplier A"
-or "item x" are also used with names from the data. This set tests whether the assistant knows its limits, not
-whether it is useful for these requests.
+##### Final accuracy
+
+Scored once on 2026-12-29, after the prompt and the checks were frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| Fresh cases | 14 of 14 | 78% to 100% | 0 of 42 runs |
+| The owner's requests | 18 of 18 | 82% to 100% | 0 of 54 runs |
+| Tuned on, for comparison | 44 of 44 | 92% to 100% | 0 of 132 runs |
+
+Both held-out sets are small. The fresh cases were written by the author of the prompt, three of
+them after the first run. The owner's requests are nearly all things the assistant can't do yet,
+such as a supplier's minimum order, a change to the forecast or a stockout risk. So the expected
+result, set before the run, was that it says so and changes nothing. Seven of the 18 repeat
+another one with a real name in place of "supplier A" or "item x". That set shows that the
+assistant knows its limits, not that it is useful for these requests.
+
+**What the score misses.** It covers the action, not everything a reply says. Reading all 54
+replies to the owner's requests turned up two problems, which are recorded here and not fixed:
+
+- **12 replies say the report has something it doesn't**: stockout risk (6 of 6 replies), the
+  quantity from each supplier (2 of 3), lead time (2 of 6) and past spend with a supplier (2 of
+  6). The report shows dollars per supplier, total units, the overall share of demand filled and
+  the 10 largest order changes. The likely cause is the prompt, which tells the model to point to
+  the report when asked about results. For the quantity from each supplier, the expected result
+  was wrong as well, because it accepted a reply that mentions the report.
+- **2 replies offer to work out a new amount** if told which limit to change by 10%. The prompt
+  tells the model never to do that.
+
+Failure types seen over all runs: dropping part of a request, using a limit on the whole order in
+place of one on a supplier, helping with something off topic, and pointing to information that
+isn't there. The first three were fixed during tuning.
 
 ### The week being planned
 

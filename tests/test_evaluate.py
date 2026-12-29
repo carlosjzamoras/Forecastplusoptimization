@@ -203,7 +203,8 @@ def run_main(monkeypatch, tmp_path, make, *args):
 
 
 def test_the_command_scores_a_file_and_saves_the_replies(monkeypatch, tmp_path, capsys):
-    out = run_main(monkeypatch, tmp_path, lambda: [change({"S2": 300})], "--repeats", "2", "--show-replies")
+    options = "--repeats", "2", "--show-replies"
+    out = run_main(monkeypatch, tmp_path, lambda: [change({"S2": 300})], *options)
     shown = capsys.readouterr().out
     assert "Right in every run: 1 of 1 cases (100%)" in shown
     assert shown.count('[right] [{"tool": "set_supplier_cap"') == 1  # the same reply twice
