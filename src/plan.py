@@ -415,6 +415,16 @@ def minimum_effect(week, solution, supplier):
     return round(now.sum()), (now * cost).sum(), round(more.sum()), (more * cost).sum()
 
 
+def minimums_cost(week, solution):
+    """Return what the supplier minimums add to planned cost, with the same forecast.
+
+    That is the difference with the best plan that has no supplier minimums. `week` has to
+    have the current forecast.
+    """
+    free = sum(expected_costs(solution.without_minimums, week.stock, week.costs, week.demand))
+    return max(0.0, solution.expected_cost - free)
+
+
 def plan_report(week, constraints, solution):
     """Return the printed plan: planned cost, and how much of each limit is used."""
     week = with_forecast(week, constraints)
@@ -423,8 +433,11 @@ def plan_report(week, constraints, solution):
     cost = f"Planned cost: ${solution.expected_cost:,.2f} (an estimate)"
     if solution.gap > 5e-5:
         cost += f". The lowest possible is at most {solution.gap:.2%} lower"
-    lines = [
-        cost,
+    lines = [cost]
+    if constraints.min_spend or constraints.min_units:
+        added = minimums_cost(week, solution)
+        lines.append(f"The supplier minimums add {money(added)} of that")
+    lines += [
         f"Total spend: {_use(spend.sum(), constraints.budget)}",
         f"Total units: {_use(solution.orders.sum(), constraints.capacity, money=False)}",
     ]

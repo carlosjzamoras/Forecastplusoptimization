@@ -16,6 +16,7 @@ from src.plan import (
     kept_cost,
     load_week,
     minimum_effect,
+    minimums_cost,
     most_fill,
     overstock,
     plan_report,
@@ -198,8 +199,22 @@ def test_a_minimum_is_met_and_its_overstock_is_called_out():
     assert 0 < more_units <= units
     assert 0 < more_cost <= cost
     report = change_report(week, before, after, limits)
+    added = after.expected_cost - before.expected_cost
+    assert f"The supplier minimums add ${added:,.2f} of that" in report
     assert f"Overstock from S1: {units} units, ${cost:,.2f} at cost" in report
     assert f"Its minimum causes {more_units} units, ${more_cost:,.2f} of it" in report
+
+
+def test_the_cost_of_a_minimum_leaves_out_the_forecast_change():
+    week = make_week()
+    before = solve(week, week.limits)
+    item = before.orders.idxmax()
+    changed = replace(week.limits, forecast_changes={item: -30})
+    dollars = round(1.5 * spend_by_supplier(week, before.orders)["S1"], 2)
+    after = solve(week, replace(changed, min_spend={"S1": dollars}), before.orders)
+    added = after.expected_cost - solve(week, changed).expected_cost
+    assert minimums_cost(with_forecast(week, changed), after) == pytest.approx(added)
+    assert added != pytest.approx(after.expected_cost - before.expected_cost)
 
 
 def test_a_minimum_that_is_already_met_adds_nothing():

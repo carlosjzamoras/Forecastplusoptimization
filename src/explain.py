@@ -16,6 +16,7 @@ from src.plan import (
     limit_arguments,
     limit_names,
     minimum_effect,
+    minimums_cost,
     money,
     overruns,
     planned_fill,
@@ -86,6 +87,9 @@ def build_facts(week, before, after, old, new):
             facts[f"overstock_{supplier}"] = f"the {supplier} minimum adds {added}"
 
     guess = "an estimated "
+    if new.min_spend or new.min_units:
+        added = money(minimums_cost(with_forecast(week, new), after))
+        facts["cost_of_the_minimums"] = f"the supplier minimums add {guess}{added} to planned cost"
     for item in [*new.forecast_changes, *(set(old.forecast_changes) - set(new.forecast_changes))]:
         change = new.forecast_changes.get(item)
         if change != old.forecast_changes.get(item):

@@ -425,6 +425,9 @@ gives the overstock from that supplier in units and in dollars at cost:
   minimums. A plan without one has some overstock too, because it allows for weeks when demand is
   above average.
 
+The report also says how much the minimums add to planned cost, against that same plan and with
+the same forecast. The change from the previous plan would mix that with any forecast change.
+
 A minimum may not fit in the budget, the unit limit or that supplier's own cap. The code then
 works out the smallest overrun that makes it fit and shows it, such as "$200.60 over the total
 budget". Nothing changes until you choose: `over` accepts the overrun, `without` leaves the
