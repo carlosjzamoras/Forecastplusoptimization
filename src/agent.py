@@ -252,11 +252,8 @@ def chat(week, llm, read=input, show=print):
     return constraints, plan
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Change the weekly order in plain English.")
-    add_week_options(parser)
-    parser.add_argument("--model", default=MODEL, help=f"Claude model, by default {MODEL}")
-    args = parser.parse_args()
+def require_key(parser):
+    """Exit with a clear message if the API key is missing or can't be one."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         parser.exit(
@@ -270,6 +267,14 @@ def main():
             "error: ANTHROPIC_API_KEY doesn't look like a key, which starts with sk-ant-. "
             "Set it again as in the README, running that line on its own\n",
         )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Change the weekly order in plain English.")
+    add_week_options(parser)
+    parser.add_argument("--model", default=MODEL, help=f"Claude model, by default {MODEL}")
+    args = parser.parse_args()
+    require_key(parser)
     week = read_week(parser, args)
     chat(week, Claude(SYSTEM, TOOLS, args.model))
 

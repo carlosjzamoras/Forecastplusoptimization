@@ -11,9 +11,19 @@ import anthropic
 MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 4096
 
+# Dollars per million tokens, from the Claude pricing page on 2026-12-29.
+PRICES = {
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50},
+    "claude-sonnet-5-6": {"input": 2.00, "output": 10.00},
+}
+
 
 class LLMError(Exception):
     """The model couldn't be reached, or its reply can't be used."""
+
+
+class Unavailable(LLMError):
+    """The API gave no reply at all, because of the key, a limit or the network."""
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,7 @@ class Claude:
         self.tools = [{**tool, "strict": True} for tool in tools]
         self.messages = []
         self.results = []
+        self.usage = {"input": 0, "output": 0}  # tokens so far
 
     def ask(self, text):
         """Send what the user typed and return the reply."""
@@ -84,13 +95,15 @@ class Claude:
                 **request,
             )
         except anthropic.AuthenticationError as error:
-            raise LLMError("the API key was rejected, check ANTHROPIC_API_KEY") from error
+            raise Unavailable("the API key was rejected, check ANTHROPIC_API_KEY") from error
         except anthropic.RateLimitError as error:
-            raise LLMError("rate limit reached, wait a minute and try again") from error
+            raise Unavailable("rate limit reached, wait a minute and try again") from error
         except anthropic.APIStatusError as error:
-            raise LLMError(f"the API returned an error: {error.message}") from error
+            raise Unavailable(f"the API returned an error: {error.message}") from error
         except anthropic.APIConnectionError as error:
-            raise LLMError("couldn't reach the API, check your connection") from error
+            raise Unavailable("couldn't reach the API, check your connection") from error
+        self.usage["input"] += response.usage.input_tokens
+        self.usage["output"] += response.usage.output_tokens
         # Any other reason means the reply was cut off or declined, so it can't be trusted.
         if response.stop_reason not in finished:
             raise LLMError(f"the model stopped early ({response.stop_reason})")

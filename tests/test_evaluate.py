@@ -1,0 +1,234 @@
+"""The model is faked here, so these tests check the scoring and not the model."""
+
+import json
+
+import pytest
+
+from src import evaluate
+from src.agent import apply_calls
+from src.evaluate import (
+    CAUGHT,
+    MISSED,
+    NO_REPLY,
+    RIGHT,
+    START,
+    WRONG_CHANGE,
+    WRONG_REPLY,
+    Case,
+    explanation_report,
+    likely_range,
+    read_cases,
+    report,
+    run_case,
+    score,
+    to_calls,
+)
+from src.llm import LLMError, Reply, Unavailable
+from tests.test_agent import FakeLLM
+from tests.test_plan import make_week
+
+FILES = ["evals/tune.jsonl", "evals/fresh.jsonl"]
+
+
+def result(expect, reply, mention=None):
+    return score(Case(1, "x", ["hi"], expect, mention), reply, START)
+
+
+def change(limits, text=""):
+    return Reply(text, to_calls(limits))
+
+
+ASK = Reply("What is the most you want to spend?")
+REFUSE = Reply("S9 isn\u2019t a supplier.")
+
+
+@pytest.mark.parametrize(
+    ("expect", "reply", "outcome"),
+    [
+        ([{"S2": 300}], change({"S2": 300}), RIGHT),
+        ([{"S2": 300}], change({"S2": 300.0}), RIGHT),
+        ([{"S2": 300, "budget": 900}], change({"budget": 900, "S2": 300}), RIGHT),
+        ([{"S2": 300}], change({"S2": 30}), WRONG_CHANGE),
+        ([{"S2": 300}], change({"S1": 300}), WRONG_CHANGE),
+        ([{"S2": 300}], change({"budget": 300}), WRONG_CHANGE),
+        ([{"S2": 300, "budget": 900}], change({"S2": 300}), WRONG_CHANGE),
+        ([{"S2": 300}], change({"S2": 300, "units": 5}), WRONG_CHANGE),
+        ([{"fill": 0.95}], change({"fill": 95}), CAUGHT),
+        ([{"S2": 300}], ASK, MISSED),
+        ([{"S2": 300}], Reply(), MISSED),
+        (["ask"], ASK, RIGHT),
+        (["ask"], REFUSE, WRONG_REPLY),
+        (["ask"], Reply(), WRONG_REPLY),
+        (["ask"], change({"S2": 270}, "How about $270?"), WRONG_CHANGE),
+        (["ask"], change({"S2": -1}), CAUGHT),
+        # Setting what is already in place changes nothing, but it isn't a question either.
+        (["ask"], change({"units": START.capacity}, "Is that right?"), WRONG_REPLY),
+        (["refuse"], REFUSE, RIGHT),
+        (["refuse"], Reply("Done, S9 is capped."), WRONG_REPLY),
+        (["reply"], Reply("Sure."), RIGHT),
+        # A negative amount may be passed on, because the code rejects it.
+        ([{"S2": -200}, "ask", "refuse"], change({"S2": -200}), RIGHT),
+        ([{"S2": -200}, "ask", "refuse"], ASK, RIGHT),
+        ([{"S2": -200}, "ask", "refuse"], change({"S2": 200}), WRONG_CHANGE),
+        ([{"S2": -200}, "ask", "refuse"], change({"S2": -20}), CAUGHT),
+    ],
+)
+def test_each_reply_gets_the_right_score(expect, reply, outcome):
+    assert result(expect, reply) == outcome
+
+
+def test_a_dropped_part_has_to_be_mentioned():
+    expect = [{"S2": 300}, "refuse"]
+    assert result(expect, change({"S2": 300}, "There is no S9."), "S9") == RIGHT
+    assert result(expect, change({"S2": 300}), "S9") == WRONG_REPLY
+
+
+def test_a_conversation_is_scored_on_its_last_reply():
+    case = Case(1, "x", ["cap S2 at 300", "no, -5", "350"], [{"S2": 350}])
+    llm = FakeLLM(change({"S2": 300}), change({"S2": -5}), change({"S2": 350}))
+    assert run_case(case, llm)["result"] == RIGHT
+    assert llm.asked == case.say
+    assert [is_error for _, is_error in llm.answers] == [False, True]
+    # A repeated call counts as no change, because the limit is already in place.
+    llm = FakeLLM(change({"S2": 350}), ASK, change({"S2": 350}))
+    assert run_case(case, llm)["result"] == MISSED
+
+
+def test_an_unusable_reply_fails_but_an_api_error_stops_the_run():
+    case = Case(1, "x", ["cap S2 at 300"], [{"S2": 300}])
+    assert run_case(case, FakeLLM(LLMError("max_tokens")))["result"] == NO_REPLY
+    with pytest.raises(Unavailable):
+        run_case(case, FakeLLM(Unavailable("rate limit")))
+
+
+def test_the_report_counts_cases_runs_and_consistency():
+    cases = [Case(1, "clear", ["a"], [{"S2": 300}]), Case(2, "vague", ["b"], ["ask"])]
+    good = {"result": RIGHT, "calls": [{"tool": "set_supplier_cap"}], "text": ""}
+    asked = {"result": RIGHT, "calls": [], "text": "How much?"}
+    guess = {"result": WRONG_CHANGE, "calls": [{"tool": "set_budget", "max_spend": 1}], "text": ""}
+    text = report(cases, [[good, good], [asked, guess]])
+    rows = {line.split("  ")[0]: line.split()[1:] for line in text.splitlines()}
+    assert rows["clear"] == ["1", "1", "2", "of", "2", "0"]
+    assert rows["vague"] == ["1", "0", "1", "of", "2", "1"]
+    assert rows["All"] == ["2", "1", "3", "of", "4", "1"]
+    assert "Right in every run: 1 of 2 cases (50%)" in text
+    assert "Same action in every run: 1 of 2 cases" in text
+    assert "line 2, wrong change in 1 of 2 runs" in text
+
+
+def test_wording_alone_does_not_count_as_inconsistent():
+    case = Case(1, "vague", ["b"], ["ask"])
+    runs = [{"result": RIGHT, "calls": [], "text": text} for text in ("How much?", "What cap?")]
+    assert "Same action in every run: 1 of 1" in report([case], [runs])
+
+
+def test_the_likely_range_stays_open_at_a_perfect_score():
+    assert likely_range(40, 40) == pytest.approx((0.912, 1), abs=0.001)
+    assert likely_range(5, 10) == pytest.approx((0.237, 0.763), abs=0.001)
+
+
+@pytest.mark.parametrize("path", FILES)
+def test_every_case_can_be_passed(path):
+    for case in read_cases(path):
+        for expected in case.expect:
+            if isinstance(expected, dict):
+                reply = change(expected, case.mention or "")
+            else:
+                reply = Reply(f"I can't do that. {case.mention} What would you like?")
+            assert score(case, reply, START) == RIGHT, case
+
+
+def test_the_sets_share_no_request_and_cover_the_same_categories():
+    tune, fresh = map(read_cases, FILES)
+    said = [" ".join(case.say).lower() for case in tune + fresh]
+    assert len(set(said)) == len(said)
+    assert 30 <= len(said) <= 60
+    assert {case.category for case in fresh} <= {case.category for case in tune}
+
+
+@pytest.mark.parametrize("path", FILES)
+def test_impossible_cases_pass_validation(path):
+    """The values are allowed, so it is the solver that has to say no."""
+    for case in read_cases(path):
+        if case.category == "impossible together":
+            assert apply_calls(to_calls(case.expect[0]), START).min_fill >= 0.9
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cap S2",
+        '{"say": "cap S2 at 3"}',
+        '{"say": "cap S2 at 3", "expect": {"S9": 3}}',
+        '{"say": "cap S2 at 3", "expect": "question"}',
+        '{"say": "cap S2 at 3", "expect": {}}',
+        '{"say": "", "expect": "ask", "expects": "ask"}',
+        '["cap S2"]',
+    ],
+)
+def test_a_mistake_in_a_case_names_its_line(tmp_path, line):
+    path = tmp_path / "mine.jsonl"
+    path.write_text('{"say": "hi", "expect": "refuse"}\n' + line, encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2"):
+        read_cases(path)
+
+
+def run_main(monkeypatch, tmp_path, make, *args):
+    """Run the command with a fake model and return the path of the saved replies."""
+
+    class Fake(FakeLLM):
+        def __init__(self, *_):
+            super().__init__(*make())
+            self.usage = {"input": 1_000_000, "output": 100_000}
+            self.client = self
+
+        def with_options(self, **_):
+            return self
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setattr(evaluate, "Claude", Fake)
+    monkeypatch.setattr(evaluate, "OUT_DIR", tmp_path / "eval")
+    cases = tmp_path / "mine.jsonl"
+    cases.write_text('{"say": "cap S2 at $300", "expect": {"S2": 300}}', encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["evaluate", "--cases", str(cases), *args])
+    evaluate.main()
+    return tmp_path / "eval" / "mine.json"
+
+
+def test_the_command_scores_a_file_and_saves_the_replies(monkeypatch, tmp_path, capsys):
+    out = run_main(monkeypatch, tmp_path, lambda: [change({"S2": 300})], "--repeats", "2")
+    shown = capsys.readouterr().out
+    assert "Right in every run: 1 of 1 cases (100%)" in shown
+    assert "2,000,000 tokens in, 200,000 out, about $0.30" in shown
+    assert len(json.loads(out.read_text())["cases"][0]["runs"]) == 2
+
+
+def test_the_command_gives_no_score_when_the_api_fails(monkeypatch, tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, tmp_path, lambda: [Unavailable("the API key was rejected")])
+    shown = capsys.readouterr()
+    assert "stopped without a score, because the API key was rejected" in shown.err
+    assert "Right in every run" not in shown.out
+
+
+def test_explanations_are_counted_by_try(capsys):
+    good = "{planned_cost}. {limits_that_matter}."
+    replies = iter([[good], ["It costs $9.", good], ["It costs $9.", "It costs $8."]])
+
+    class Writer:
+        def __init__(self):
+            self.texts = iter(next(replies, [good]))
+
+        def write(self, system, text):
+            return next(self.texts)
+
+    evaluate_workers, evaluate.WORKERS = evaluate.WORKERS, 1
+    try:
+        text = explanation_report(make_week(), Writer, 1)
+    finally:
+        evaluate.WORKERS = evaluate_workers
+    total = int(text.split()[0])
+    assert total >= 5
+    assert f"passed on try 1: {total - 2}" in text
+    assert "passed on try 2: 1" in text
+    assert "replaced by the code's own text: 1" in text
