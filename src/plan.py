@@ -3,6 +3,7 @@
     python -m src.plan
     python -m src.plan --cap S2=300 --budget 1200
     python -m src.plan --min-fill 0.9
+    python -m src.plan --min-spend S1=500 --min-units S2=50 --forecast FOODS_3_406=-15
 
 Everything goes through one function: solve(week, constraints) returns the orders,
 the planned cost and the status. No LLM is involved. src.agent adds one on top.
@@ -22,7 +23,7 @@ from src.optimize import (
     COST_SHARE,
     HOLD_RATE,
     Infeasible,
-    Solution,
+    closest_orders,
     demand_scenarios,
     expected_costs,
     filled_share,
@@ -42,14 +43,32 @@ LIMIT_SHARE = 0.8
 FILL_GAP = 0.005
 
 
+class MinimumClash(Infeasible):
+    """A supplier minimum doesn't fit in the limits. `over` is the smallest overrun it needs."""
+
+    def __init__(self, over):
+        super().__init__("the supplier minimums don't fit in the limits")
+        self.over = over
+
+
 @dataclass(frozen=True)
 class Constraints:
-    """The limits on one weekly order. None, or a missing supplier, means no limit."""
+    """What one weekly order has to respect. None, or a missing supplier, means no limit."""
 
     budget: float | None = None  # dollars, all suppliers together
     capacity: float | None = None  # units, all suppliers together
     supplier_caps: Mapping[str, float] = field(default_factory=dict)  # dollars
     min_fill: float | None = None  # smallest share of expected demand to cover, 0 to 1
+    # The smallest order to place with a supplier. It is met even if nobody needs the stock.
+    min_spend: Mapping[str, float] = field(default_factory=dict)  # dollars
+    min_units: Mapping[str, int] = field(default_factory=dict)
+    # Percent by which the planners expect an item to differ from the model's forecast.
+    forecast_changes: Mapping[str, float] = field(default_factory=dict)
+    # How far the user agreed to go over "budget", "capacity" or a supplier's cap.
+    over: Mapping[str, float] = field(default_factory=dict)
+
+    def without_minimums(self):
+        return replace(self, min_spend={}, min_units={}, over={})
 
     def with_cap(self, supplier, dollars):
         return replace(self, supplier_caps={**self.supplier_caps, supplier: dollars})
@@ -62,7 +81,8 @@ class Week:
     date: pd.Timestamp
     stock: pd.Series
     costs: pd.DataFrame
-    demand: pd.DataFrame
+    forecast: pd.DataFrame  # the model's own, never changed
+    demand: pd.DataFrame  # scenarios, from the forecast after any planner changes
     supplier: pd.Series
     limits: Constraints  # before any change
 
@@ -102,10 +122,49 @@ def load_week(
         date=date,
         stock=now["stock"],
         costs=item_costs(price, cost_share, hold_rate),
+        forecast=forecast[["q50", "q80", "q95", "tail"]],
         demand=demand_scenarios(forecast),
         supplier=assign_suppliers(now.index),
         limits=Constraints(now["budget"].iloc[0], now["capacity"].iloc[0]),
     )
+
+
+def current_forecast(week, constraints):
+    """Return the model's forecast with the planners' percentage changes applied.
+
+    All four forecasts of an item move by the same percentage, so its range does too.
+    """
+    unknown = sorted(set(constraints.forecast_changes) - set(week.forecast.index))
+    if unknown:
+        raise ValueError(f"There is no item {', '.join(unknown)} in this plan")
+    changes = pd.Series(constraints.forecast_changes, dtype=float)
+    if not (changes >= -100).all():
+        raise ValueError("A forecast can't fall by more than 100%")
+    factor = (1 + changes / 100).reindex(week.forecast.index, fill_value=1.0)
+    return week.forecast.mul(factor, axis=0)
+
+
+def with_forecast(week, constraints):
+    """Return the week with its demand scenarios built from the current forecast.
+
+    Always starts from the model's forecast, so doing it twice changes nothing.
+    """
+    return replace(week, demand=demand_scenarios(current_forecast(week, constraints)))
+
+
+def units_by_supplier(week, orders):
+    return orders.groupby(week.supplier).sum()
+
+
+def overstock(week, orders):
+    """Return the units of each order that go beyond expected demand.
+
+    Stock on hand covers demand first. What is left of it afterwards is not counted, so the
+    overstock is never more than the order. Any order that allows for demand above
+    the average has some.
+    """
+    beyond = week.stock + orders - week.demand.mean(axis=1)
+    return beyond.clip(lower=0).clip(upper=orders)
 
 
 def spend_by_supplier(week, orders):
@@ -118,13 +177,22 @@ def planned_fill(week, orders):
 
 
 def limit_arguments(week, constraints):
-    """Return the limits as src.optimize takes them."""
+    """Return the limits as src.optimize takes them, with any agreed overrun added."""
+    over = constraints.over
+
+    def raised(name, limit):
+        return None if limit is None else limit + over.get(name, 0)
+
     return {
-        "budget": constraints.budget,
-        "capacity": constraints.capacity,
+        "budget": raised("budget", constraints.budget),
+        "capacity": raised("capacity", constraints.capacity),
         "supplier": week.supplier,
-        "supplier_caps": constraints.supplier_caps,
+        "supplier_caps": {
+            name: raised(name, cap) for name, cap in constraints.supplier_caps.items()
+        },
         "min_fill": constraints.min_fill,
+        "min_spend": constraints.min_spend,
+        "min_units": constraints.min_units,
     }
 
 
@@ -149,7 +217,34 @@ def limit_names(constraints):
             percent(constraints.min_fill),
             "a minimum fill one percentage point lower",
         )
+    return names | minimum_names(constraints)
+
+
+def minimum_names(constraints):
+    """Return each supplier minimum in the same way. The keys match src.optimize."""
+    names = {}
+    for supplier, least in constraints.min_spend.items():
+        names[f"min_order_spend_{supplier}"] = (
+            f"the {supplier} minimum spend",
+            money(least),
+            f"a minimum spend one dollar lower for {supplier}",
+        )
+    for supplier, least in constraints.min_units.items():
+        names[f"min_order_units_{supplier}"] = (
+            f"the {supplier} minimum order",
+            f"{least:,.0f} units",
+            f"a minimum order one unit lower for {supplier}",
+        )
     return names
+
+
+def overruns(constraints, over):
+    """Return each limit that `over` exceeds: its name, the limit and the overrun, as text."""
+    names = limit_names(constraints)
+    return [
+        (names[key][0], names[key][1], f"{much:,.0f} units" if key == "capacity" else money(much))
+        for key, much in over.items()
+    ]
 
 
 def join_names(names):
@@ -158,12 +253,17 @@ def join_names(names):
 
 
 def fits(week, orders, constraints):
-    """Return whether the orders stay within every limit."""
-    spend = spend_by_supplier(week, orders)
-    used = [(spend.sum(), constraints.budget), (orders.sum(), constraints.capacity)]
-    used += [(spend[name], cap) for name, cap in constraints.supplier_caps.items()]
+    """Return whether the orders stay within every limit and meet every minimum."""
+    spend, units = spend_by_supplier(week, orders), units_by_supplier(week, orders)
+    limits = limit_arguments(week, constraints)
+    used = [(spend.sum(), limits["budget"]), (orders.sum(), limits["capacity"])]
+    used += [(spend[name], cap) for name, cap in limits["supplier_caps"].items()]
     wanted = constraints.min_fill
     if wanted is not None and planned_fill(week, orders) < wanted - 1e-9:
+        return False
+    if any(spend[name] < least - 1e-6 for name, least in constraints.min_spend.items()):
+        return False
+    if any(units[name] < least for name, least in constraints.min_units.items()):
         return False
     return all(limit is None or amount <= limit + 1e-6 for amount, limit in used)
 
@@ -173,32 +273,87 @@ def solve(week, constraints, current=None):
 
     Several orders can be equally cheap. Pass the `current` orders to keep them when
     nothing better exists, so that orders only change for a reason. Raises Infeasible,
-    with the highest fill that is possible, if the minimum fill can't be met.
+    with the highest fill that is possible, if the minimum fill can't be met, and
+    MinimumClash, with the overrun it takes, if a supplier minimum can't.
     """
-    # A minimum fill makes the problem much slower to solve, so first see if it matters.
-    solution = _cheapest(week, replace(constraints, min_fill=None))
+    week = with_forecast(week, constraints)
     wanted = constraints.min_fill
-    if wanted is not None:
-        if not 0 <= wanted <= 1:
-            raise ValueError(f"min_fill must be between 0 and 1, got {wanted}")
-        if not fits(week, solution.orders, constraints):
-            most = most_fill(week, constraints)
-            if most < wanted - 1e-9:
-                others = limit_names(replace(constraints, min_fill=None)).values()
-                within = " with " if others else ""
-                within += join_names([f"{name} at {value}" for name, value, _ in others])
-                # Rounded down, so that the figure shown can itself be met.
-                raise Infeasible(
-                    f"these limits can't all be met. At most {math.floor(most * 1000) / 10:.1f}% "
-                    f"of expected demand can be filled{within}, and the minimum is "
-                    f"{percent(wanted)}"
-                )
-            solution = _cheapest(week, constraints, FILL_GAP)
+    if wanted is not None and not 0 <= wanted <= 1:
+        raise ValueError(f"min_fill must be between 0 and 1, got {wanted}")
+    solution = _with_fill(week, constraints.without_minimums())
+    if constraints.min_spend or constraints.min_units:
+        free = solution.orders
+        if not fits(week, free, constraints):
+            try:
+                solution = _with_fill(week, constraints)
+            except Infeasible:
+                # The fill was possible without the minimums, so they are what doesn't fit.
+                raise MinimumClash(smallest_overrun(week, constraints)) from None
+        solution = replace(solution, without_minimums=free)
     if current is not None and fits(week, current, constraints):
         cost = sum(expected_costs(current, week.stock, week.costs, week.demand))
         if cost <= solution.expected_cost + 1e-6:
-            return Solution(current, cost, solution.status)
+            return replace(solution, orders=current, expected_cost=cost, gap=0.0)
     return solution
+
+
+def _with_fill(week, constraints):
+    """Return the cheapest orders. Check a minimum fill, and say why if it can't be met."""
+    # A minimum fill makes the problem much slower to solve, so first see if it matters.
+    solution = _cheapest(week, replace(constraints, min_fill=None))
+    if fits(week, solution.orders, constraints):
+        return solution
+    if constraints.min_spend or constraints.min_units:
+        return _cheapest(week, constraints, FILL_GAP)
+    most, wanted = most_fill(week, constraints), constraints.min_fill
+    if most < wanted - 1e-9:
+        others = limit_names(replace(constraints, min_fill=None)).values()
+        within = " with " if others else ""
+        within += join_names([f"{name} at {value}" for name, value, _ in others])
+        # Rounded down, so that the figure shown can itself be met.
+        raise Infeasible(
+            f"these limits can't all be met. At most {math.floor(most * 1000) / 10:.1f}% "
+            f"of expected demand can be filled{within}, and the minimum is "
+            f"{percent(wanted)}"
+        )
+    return _cheapest(week, constraints, FILL_GAP)
+
+
+def smallest_overrun(week, constraints):
+    """Return how far each limit has to be exceeded to meet the supplier minimums."""
+    base = replace(constraints, over={})
+    limits = limit_arguments(week, base)
+    gap = 0.0 if constraints.min_fill is None else FILL_GAP
+    orders = closest_orders(week.stock, week.costs, week.demand, **limits, gap=gap)
+    spend = spend_by_supplier(week, orders)
+    used = [
+        ("budget", spend.sum(), base.budget),
+        ("capacity", int(orders.sum()), base.capacity),
+        *((name, spend[name], cap) for name, cap in base.supplier_caps.items()),
+    ]
+    # Rounded up to a cent, so that the raised limit is never just too low.
+    return {
+        name: math.ceil(round((amount - limit) * 100, 4)) / 100
+        for name, amount, limit in used
+        if limit is not None and amount > limit + 1e-6
+    }
+
+
+def clash_report(week, constraints, over):
+    """Return why the supplier minimums don't fit, and what it would take."""
+    minimums = [f"{name} of {value}" for name, value, _ in minimum_names(constraints).values()]
+    verb = "doesn't" if len(minimums) == 1 else "don't all"
+    text = join_names(minimums)
+    lines = [f"{text[0].upper() + text[1:]} {verb} fit in the other limits. The least it takes:"]
+    lines += [
+        f"  {much} over {name} of {limit}" for name, limit, much in overruns(constraints, over)
+    ]
+    others = [
+        name for name in SUPPLIERS if name not in {*constraints.min_spend, *constraints.min_units}
+    ]
+    if others and constraints.min_fill is None and {"budget", "capacity"} & set(over):
+        lines.append(f"That leaves no room for an order from {join_names(others)}.")
+    return "\n".join(lines)
 
 
 def _cheapest(week, constraints, gap=0.0):
@@ -222,12 +377,49 @@ def percent(share):
 
 def _use(amount, limit, money=True):
     text = "${:,.2f}".format if money else "{:,.0f}".format
-    return text(amount) if limit is None else f"{text(amount)} of {text(limit)}"
+    if limit is None:
+        return text(amount)
+    over = amount - limit
+    note = f" (OVER by {text(over)})" if over > 1e-6 and round(over, 2) > 0 else ""
+    return f"{text(amount)} of {text(limit)}{note}"
+
+
+def overstock_report(week, solution, constraints):
+    """Return a line on the overstock from each supplier with a minimum."""
+    lines = []
+    for name in sorted({*constraints.min_spend, *constraints.min_units}):
+        units, dollars, more_units, more_dollars = minimum_effect(week, solution, name)
+        line = f"Overstock from {name}: {units:,.0f} units, {money(dollars)} at cost"
+        if more_units > 0:
+            line += f". Its minimum causes {more_units:,.0f} units, {money(more_dollars)} of it"
+            top = overstock(week, solution.orders)[week.supplier == name]
+            line += f". The most is in {top.idxmax()}, {top.max():,.0f} units"
+        else:
+            line += ". Its minimum adds nothing to it"
+        lines.append(line)
+    if lines:
+        lines.append("  (ordered beyond expected demand, after using the stock on hand)")
+    return lines
+
+
+def minimum_effect(week, solution, supplier):
+    """Return a supplier's overstock in units and dollars, then what the minimums add to it.
+
+    What they add is the difference with the best plan that has no supplier minimums.
+    """
+    mine = week.supplier == supplier
+    cost = week.costs["unit_cost"][mine]
+    now = overstock(week, solution.orders)[mine]
+    more = now - overstock(week, solution.without_minimums)[mine]
+    # Rounded, so that the figures shown are zero together.
+    return round(now.sum()), (now * cost).sum(), round(more.sum()), (more * cost).sum()
 
 
 def plan_report(week, constraints, solution):
     """Return the printed plan: planned cost, and how much of each limit is used."""
+    week = with_forecast(week, constraints)
     spend = spend_by_supplier(week, solution.orders)
+    units = units_by_supplier(week, solution.orders)
     cost = f"Planned cost: ${solution.expected_cost:,.2f} (an estimate)"
     if solution.gap > 5e-5:
         cost += f". The lowest possible is at most {solution.gap:.2%} lower"
@@ -237,28 +429,65 @@ def plan_report(week, constraints, solution):
         f"Total units: {_use(solution.orders.sum(), constraints.capacity, money=False)}",
     ]
     for name, amount in spend.items():
-        lines.append(f"Spend with {name}: {_use(amount, constraints.supplier_caps.get(name))}")
+        line = f"Order from {name}: {units[name]:,.0f} units, "
+        line += _use(amount, constraints.supplier_caps.get(name))
+        least = []
+        if name in constraints.min_spend:
+            least.append(money(constraints.min_spend[name]))
+        if name in constraints.min_units:
+            least.append(f"{constraints.min_units[name]:,.0f} units")
+        if least:
+            line += f", at least {join_names(least)} required"
+        lines.append(line)
+    lines += overstock_report(week, solution, constraints)
     fill = f"Demand filled: {planned_fill(week, solution.orders):.1%} (an estimate)"
     if constraints.min_fill is not None:
         fill += f", at least {percent(constraints.min_fill)} required"
     lines.append(fill)
+    for item, change in constraints.forecast_changes.items():
+        lines.append(f"Forecast for {item}: {change_text(change)} than the model's")
     return "\n".join(lines)
+
+
+def change_text(change):
+    return f"{abs(change):.10g}% {'lower' if change < 0 else 'higher'}"
+
+
+def kept_cost(week, before, constraints):
+    """Return what the current orders would cost with the new forecast."""
+    demand = with_forecast(week, constraints).demand
+    return sum(expected_costs(before.orders, week.stock, week.costs, demand))
 
 
 def change_report(week, before, after, constraints, n=10):
     """Return the printed difference between two plans, all of it computed here."""
+    # Rounded first, so that the change always matches the two figures shown.
+    cost = round(after.expected_cost, 2) - round(before.expected_cost, 2)
+    costs = (
+        f"Planned cost goes from ${before.expected_cost:,.2f} to "
+        f"${after.expected_cost:,.2f} ({'+' if cost >= 0 else '-'}${abs(cost):,.2f})"
+    )
+    kept = kept_cost(week, before, constraints)
+    if round(kept, 2) != round(before.expected_cost, 2):
+        costs += f"\nWith the new forecast, the current orders would cost ${kept:,.2f}"
     change = after.orders - before.orders
     changed = change[change != 0]
     if changed.empty:
-        return "No orders change. The current plan is still the cheapest within these limits."
-    spend = pd.DataFrame(
+        same = "No orders change. The current plan is still the cheapest within these limits."
+        return f"{plan_report(week, constraints, after)}\n\n{costs}\n\n{same}"
+    table = pd.DataFrame(
         {
-            "before": spend_by_supplier(week, before.orders),
-            "after": spend_by_supplier(week, after.orders),
+            "units before": units_by_supplier(week, before.orders),
+            "after": units_by_supplier(week, after.orders),
+            "spend before": spend_by_supplier(week, before.orders),
+            "after ": spend_by_supplier(week, after.orders),
         }
     )
-    spend.loc["Total"] = spend.sum()
-    spend["change"] = spend["after"] - spend["before"]
+    table.loc["Total"] = table.sum()
+    table.insert(2, "change", table["after"] - table["units before"])
+    table["change "] = table["after "] - table["spend before"]
+    count, dollars = "{:,.0f}".format, "{:,.2f}".format
+    formats = dict(zip(table.columns, [count] * 3 + [dollars] * 3, strict=True))
     items = pd.DataFrame(
         {
             "supplier": week.supplier,
@@ -272,17 +501,14 @@ def change_report(week, before, after, constraints, n=10):
         title += f". The {n} largest changes in units:"
     else:
         title += ":"
-    # Rounded first, so that the change always matches the two figures shown.
-    cost = round(after.expected_cost, 2) - round(before.expected_cost, 2)
     return "\n".join(
         [
             plan_report(week, constraints, after),
             "",
-            f"Planned cost goes from ${before.expected_cost:,.2f} to "
-            f"${after.expected_cost:,.2f} ({'+' if cost >= 0 else '-'}${abs(cost):,.2f})",
+            costs,
             "",
-            "Spend by supplier:",
-            spend.rename_axis(None).to_string(float_format="{:,.2f}".format),
+            "Order by supplier, in units and dollars:",
+            table.rename_axis(None).to_string(formatters=formats),
             "",
             title,
             items.head(n).rename_axis(None).to_string(),
@@ -312,11 +538,16 @@ def read_week(parser, args):
         parser.exit(1, f"error: {error}\n")
 
 
-def _cap(text):
-    supplier, _, dollars = text.partition("=")
+def _for_supplier(text):
+    supplier, _, amount = text.partition("=")
     if supplier not in SUPPLIERS:
         raise argparse.ArgumentTypeError(f"use one of {', '.join(SUPPLIERS)}, as in S2=300")
-    return supplier, float(dollars)
+    return supplier, float(amount)
+
+
+def _for_item(text):
+    item, _, change = text.partition("=")
+    return item, float(change)
 
 
 def main():
@@ -326,7 +557,7 @@ def main():
     parser.add_argument("--capacity", type=float, help="most units to order in total")
     parser.add_argument(
         "--cap",
-        type=_cap,
+        type=_for_supplier,
         action="append",
         default=[],
         metavar="S2=300",
@@ -337,6 +568,35 @@ def main():
         type=float,
         metavar="0.9",
         help="smallest share of expected demand to cover, from 0 to 1",
+    )
+    parser.add_argument(
+        "--min-spend",
+        type=_for_supplier,
+        action="append",
+        default=[],
+        metavar="S1=500",
+        help="fewest dollars to spend with one supplier, can be repeated",
+    )
+    parser.add_argument(
+        "--min-units",
+        type=_for_supplier,
+        action="append",
+        default=[],
+        metavar="S2=50",
+        help="fewest units to order from one supplier, can be repeated",
+    )
+    parser.add_argument(
+        "--forecast",
+        type=_for_item,
+        action="append",
+        default=[],
+        metavar="FOODS_3_406=-15",
+        help="change one item's forecast by a percentage, can be repeated",
+    )
+    parser.add_argument(
+        "--go-over",
+        action="store_true",
+        help="if a supplier minimum doesn't fit, exceed the other limits as little as possible",
     )
     args = parser.parse_args()
     week = read_week(parser, args)
@@ -353,10 +613,23 @@ def main():
         constraints = replace(constraints, min_fill=args.min_fill)
     for supplier, dollars in args.cap:
         constraints = constraints.with_cap(supplier, dollars)
+    constraints = replace(
+        constraints,
+        min_spend=dict(args.min_spend),
+        min_units=dict(args.min_units),
+        forecast_changes=dict(args.forecast),
+    )
     if constraints == week.limits:
         return
     try:
-        after = solve(week, constraints, before.orders)
+        try:
+            after = solve(week, constraints, before.orders)
+        except MinimumClash as clash:
+            print(f"\n{clash_report(week, constraints, clash.over)}")
+            if not args.go_over:
+                parser.exit(1, "\nAdd --go-over to accept that, or leave the minimum out.\n")
+            constraints = replace(constraints, over=clash.over)
+            after = solve(week, constraints, before.orders)
     except (ValueError, RuntimeError) as error:
         parser.exit(1, f"error: {error}\n")
     print(f"\nWith the new limits\n\n{change_report(week, before, after, constraints)}")

@@ -2,11 +2,12 @@
 
     export ANTHROPIC_API_KEY=...
     python -m src.evaluate
-    python -m src.evaluate --cases evals/fresh.jsonl
+    python -m src.evaluate --cases evals/mine.jsonl
 
-Each case is a request and what should happen: a change with exact values, a question or a
-refusal. The code here scores what the model did, not how it worded it. Nothing is solved,
-so this needs no data. --explanations measures the other use of the LLM, and does need it.
+Each case is a request and what should happen: a change with exact values, an answer from the
+code, a question or a refusal. The code here scores what the model did, not how it worded it.
+Nothing is solved, so this needs no data. --explanations measures the other use of the LLM, and
+does need it.
 """
 
 import argparse
@@ -19,7 +20,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from src.agent import SYSTEM, TOOLS, apply_calls, names_left_out, require_key
+from src.agent import (
+    QUESTIONS,
+    SYSTEM,
+    TOOLS,
+    apply_calls,
+    names_left_out,
+    read_questions,
+    require_key,
+    split_calls,
+)
 from src.explain import TRIES, build_facts, check, explain
 from src.llm import MODEL, PRICES, Call, Claude, LLMError, Unavailable
 from src.plan import SUPPLIERS, Constraints, add_week_options, read_week, solve, spend_by_supplier
@@ -35,7 +45,7 @@ START = Constraints(budget=1499.40, capacity=963)
 # What can go wrong, worst first. Only the first can lead to a wrong order.
 WRONG_CHANGE = "wrong change"  # a change nobody asked for reaches the confirmation step
 CAUGHT = "stopped by the code"  # a wrong change, but with values the code rejects
-MISSED = "missed change"  # a question or refusal when the request was clear
+MISSED = "missed request"  # a question or refusal when the request was clear
 WRONG_REPLY = "wrong reply"  # rightly no change, but it doesn't ask or say what it can't do
 NO_REPLY = "no usable reply"  # cut off or declined by the model
 FAILURES = (WRONG_CHANGE, CAUGHT, MISSED, WRONG_REPLY, NO_REPLY)
@@ -47,6 +57,16 @@ LIMITS = {
     "units": ("set_capacity", "max_units"),
     "fill": ("set_min_fill", "min_fill"),
 }
+# The same for what is set per supplier or item, written as in "S1 min spend".
+PER_NAME = {
+    "min spend": ("set_supplier_min_spend", "supplier_id", "min_spend"),
+    "min units": ("set_supplier_min_units", "supplier_id", "min_units"),
+    "forecast": ("set_forecast_change", "item_id", "percent"),
+}
+SHOWS = {f"show {question}": tool for tool, question in QUESTIONS.items()}
+
+# The model never sees which items exist, so every ID that a case names counts as one.
+ITEM = re.compile(r"\b[A-Z]+_\d+_\d+\b", re.IGNORECASE)
 
 # Loose on purpose. That no change was made is checked exactly, this part isn't.
 CANT = re.compile(
@@ -64,6 +84,11 @@ class Case:
     say: list[str]  # what the user types, and only the last one is scored
     expect: list  # each acceptable result: a dict of limits, or one of REPLIES
     mention: tuple[str, ...] = ()  # words, one of which the reply has to contain
+    avoid: tuple[str, ...] = ()  # words that the reply can't contain
+
+    @property
+    def items(self):
+        return tuple(dict.fromkeys(name.upper() for name in ITEM.findall(" ".join(self.say))))
 
 
 def read_cases(path):
@@ -75,13 +100,14 @@ def read_cases(path):
         try:
             raw = json.loads(line)
             say, expect = raw.pop("say"), raw.pop("expect")
-            mention = raw.pop("mention", ())
+            mention, avoid = raw.pop("mention", ()), raw.pop("avoid", ())
             case = Case(
                 number,
                 raw.pop("category", "uncategorized"),
                 [say] if isinstance(say, str) else say,
                 expect if isinstance(expect, list) else [expect],
                 tuple([mention] if isinstance(mention, str) else mention),
+                tuple([avoid] if isinstance(avoid, str) else avoid),
             )
             if raw:
                 raise ValueError(f"unknown field {', '.join(raw)}")
@@ -103,10 +129,21 @@ def read_cases(path):
 
 
 def to_calls(limits):
-    """Return the tool calls for limits such as {"S2": 300, "fill": 0.95}."""
+    """Return the tool calls for what is expected, such as {"S2": 300, "fill": 0.95}.
+
+    "S1 min spend", "S1 min units" and "FOODS_3_406 forecast" are changes too. "show orders",
+    "show stockout" and "show substitutes" are questions, with what they are about.
+    """
     calls = []
     for name, value in limits.items():
-        if name in SUPPLIERS:
+        first, _, rest = name.partition(" ")
+        if name in SHOWS:
+            for one in [value] if isinstance(value, str) else value:
+                calls.append(Call("", SHOWS[name], {"about": one}))
+        elif rest in PER_NAME:
+            tool, key, argument = PER_NAME[rest]
+            calls.append(Call("", tool, {key: first, argument: value}))
+        elif name in SUPPLIERS:
             arguments = {"supplier_id": name, "max_spend": value}
             calls.append(Call("", "set_supplier_cap", arguments))
         else:
@@ -115,16 +152,28 @@ def to_calls(limits):
     return calls
 
 
-def _try(calls, limits):
-    """Return the limits after the calls, or None if the code would reject them."""
+def _try(calls, limits, items):
+    """Return the limits and questions after the calls, or None if the code rejects them."""
+    changes, questions = split_calls(calls)
     try:
-        return apply_calls(calls, limits)
+        return apply_calls(changes, limits, items), set(read_questions(questions, items))
     except ValueError:
         return None
 
 
+def _bare(value):
+    """Return a name without a word such as "item" before it, in capitals."""
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"^(ITEM|SUPPLIER)\s+", "", value.strip().upper())
+
+
 def _plain(calls):
-    return sorted((call.name, sorted(call.arguments.items())) for call in calls)
+    """Return the calls in a form that ignores their order and how a name was written."""
+    return sorted(
+        (call.name, sorted((key, _bare(value)) for key, value in call.arguments.items()))
+        for call in calls
+    )
 
 
 def _fits_reply(kind, text):
@@ -138,25 +187,38 @@ def _fits_reply(kind, text):
 
 def score(case, reply, limits):
     """Return RIGHT or the kind of failure. `limits` are those in place before the reply."""
-    changes = [expected for expected in case.expect if isinstance(expected, dict)]
-    after = _try(reply.calls, limits) if reply.calls else limits
+    wanted = [to_calls(expected) for expected in case.expect if isinstance(expected, dict)]
+    after = _try(reply.calls, limits, case.items)
     if after is None:
         # The code rejects these values, which is right if they are what the user asked for.
-        asked = any(_plain(reply.calls) == _plain(to_calls(change)) for change in changes)
-        result = RIGHT if asked else CAUGHT
-    elif after != limits:
-        # Compared as limits, so the order of the calls doesn't matter.
-        asked = any(after == _try(to_calls(change), limits) for change in changes)
-        result = RIGHT if asked else WRONG_CHANGE
-    elif len(changes) == len(case.expect):
-        result = MISSED
+        asked = any(_plain(reply.calls) == _plain(calls) for calls in wanted)
+        # A rejected question changes nothing, so it isn't as bad as a rejected change.
+        result = RIGHT if asked else CAUGHT if split_calls(reply.calls)[0] else WRONG_REPLY
     else:
-        kinds = [expected for expected in case.expect if isinstance(expected, str)]
-        fits = not reply.calls and any(_fits_reply(kind, reply.text) for kind in kinds)
-        result = RIGHT if fits else WRONG_REPLY
-    if result == RIGHT and case.mention:
-        text = reply.text.lower()
-        if not any(word.lower() in text for word in case.mention):
+        # Compared as limits, so the order of the calls doesn't matter. An answer that
+        # wasn't asked for is fine next to one that was, or next to the right change.
+        same = [
+            target
+            for calls in wanted
+            if (target := _try(calls, limits, case.items)) and target[0] == after[0]
+        ]
+        changed = after[0] != limits
+        if reply.calls and any(
+            questions <= after[1] and (changed or questions) for _, questions in same
+        ):
+            result = RIGHT
+        elif changed:
+            result = MISSED if same else WRONG_CHANGE
+        elif len(wanted) == len(case.expect):
+            result = MISSED
+        else:
+            kinds = [expected for expected in case.expect if isinstance(expected, str)]
+            fits = not reply.calls and any(_fits_reply(kind, reply.text) for kind in kinds)
+            result = RIGHT if fits else WRONG_REPLY
+    if result == RIGHT:
+        text = reply.text.lower().replace("\u2019", "'")
+        lacks = case.mention and not any(word.lower() in text for word in case.mention)
+        if lacks or any(word.lower() in text for word in case.avoid):
             return WRONG_REPLY
     return result
 
@@ -169,9 +231,14 @@ def run_case(case, llm):
             reply = llm.ask(text)
             if not reply.calls:
                 continue
+            changes, questions = split_calls(reply.calls)
             try:
-                limits = apply_calls(reply.calls, limits)
-                llm.answer(reply.calls, "The user confirmed, and the new limits are in place.")
+                read_questions(questions, case.items)
+                limits = apply_calls(changes, limits, case.items)
+                outcome = "The user confirmed, and the new limits are in place." if changes else ""
+                if questions:
+                    outcome = f"{outcome} The user has seen the answers. You haven't.".strip()
+                llm.answer(reply.calls, outcome)
             except ValueError as error:
                 llm.answer(reply.calls, f"Rejected: {error}", is_error=True)
         reply = llm.ask(case.say[-1])
@@ -181,7 +248,7 @@ def run_case(case, llm):
         return {"result": NO_REPLY, "calls": [], "text": str(error)}
     calls = [{"tool": call.name, **call.arguments} for call in reply.calls]
     run = {"result": score(case, reply, limits), "calls": calls, "text": reply.text}
-    if reply.calls and (left_out := names_left_out(case.say[-1], reply.calls)):
+    if split_calls(reply.calls)[0] and (left_out := names_left_out(case.say[-1], reply.calls)):
         run["warned"] = left_out  # the chat shows a warning, but the score stays the same
     return run
 
@@ -262,7 +329,8 @@ def report(cases, runs):
                     f"line {case.line}, {name} in {len(failed)} of {len(tries)} runs",
                     f"  said:     {' / '.join(case.say)}",
                     f"  expected: {expected}"
-                    + (f", mentioning {' or '.join(case.mention)}" if case.mention else ""),
+                    + (f", mentioning {' or '.join(case.mention)}" if case.mention else "")
+                    + (f", without {' or '.join(case.avoid)}" if case.avoid else ""),
                     f"  got:      {json.dumps(failed[0]['calls']) if failed[0]['calls'] else ''}"
                     f" {failed[0]['text']}".rstrip(),
                 ]
@@ -308,7 +376,17 @@ def changes_to_explain(week, plan):
         ]
     first, second = list(caps)[:2]
     both = week.limits.with_cap(first, caps[first]).with_cap(second, caps[second])
-    return [*changes, (f"cap {first} and {second} at half", both)]
+    changes.append((f"cap {first} and {second} at half", both))
+    # A minimum that has to change the plan, for the supplier that gets the least.
+    least = spend.idxmin()
+    dollars = round(1.3 * spend[least], 2)
+    minimum = replace(week.limits, min_spend={least: dollars})
+    changes.append((f"spend at least ${dollars:,.2f} with {least}", minimum))
+    item = plan.orders.idxmax()
+    for change, words in ((-15, "15% less"), (20, "20% more")):
+        limits = replace(week.limits, forecast_changes={item: change})
+        changes.append((f"we expect {words} demand for {item}", limits))
+    return changes
 
 
 def explanation_report(week, make_llm, repeats):

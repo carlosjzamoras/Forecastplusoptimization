@@ -23,6 +23,22 @@ def fill(share):
     return Call("1", "set_min_fill", {"min_fill": share})
 
 
+def forecast(item, percent):
+    return Call("1", "set_forecast_change", {"item_id": item, "percent": percent})
+
+
+def least(supplier, dollars):
+    arguments = {"supplier_id": supplier, "min_spend": dollars}
+    return Call("1", "set_supplier_min_spend", arguments)
+
+
+def show(question, name):
+    tool = {"orders": "show_orders", "stockout": "show_stockout_risk"}.get(
+        question, "show_substitutes"
+    )
+    return Call("1", tool, {"about": name})
+
+
 class FakeLLM:
     """Gives the prepared replies in order, and records what the chat reports back."""
 
@@ -167,7 +183,7 @@ def test_without_an_explanation_the_change_still_counts(week, text, message):
     assert "Written without the model this time" in shown
     assert message in shown
     assert "$9 more" not in shown
-    assert "Spend by supplier" in shown
+    assert "Order by supplier" in shown
 
 
 def test_nothing_is_explained_when_no_order_changes(week):
@@ -212,6 +228,12 @@ def test_each_tool_sets_its_own_limit():
         ([fill(-0.1)], "can't be negative"),
         ([cap(10, "S9")], "Unknown supplier S9"),
         ([cap(10), cap(20)], "set twice"),
+        ([least("S1", -1)], "can't be negative"),
+        ([forecast("item_1", -101)], "more than 100%"),
+        ([forecast("item_1", "10")], "must be a number"),
+        ([forecast("B", 10)], 'no item "B"'),
+        ([forecast("S1", 10)], 'no item "S1"'),
+        ([forecast("item_1", 10), forecast("ITEM_1", 5)], "set twice"),
         ([Call("1", "place_order", {})], "no tool called place_order"),
         ([Call("1", "set_budget", {})], "set_budget needs max_spend"),
         ([Call("1", "set_budget", {"max_spend": 1, "max_units": 2})], "set_budget needs"),
@@ -219,7 +241,7 @@ def test_each_tool_sets_its_own_limit():
 )
 def test_bad_calls_are_an_error(calls, message):
     with pytest.raises(ValueError, match=message):
-        apply_calls(calls, Constraints())
+        apply_calls(calls, Constraints(), ["item_1"])
 
 
 def test_one_bad_call_rejects_the_whole_request(week):
@@ -234,6 +256,8 @@ def test_one_bad_call_rejects_the_whole_request(week):
         ("cap s2 at $300", [cap(300)], []),
         ("cap S2 at $300 and S9 at $200", [cap(300)], ["S9"]),
         ("S1 needs a 95% fill rate", [fill(0.95)], ["S1"]),
+        ("S1 needs a 95% fill rate", [fill(0.95), show("orders", "all")], ["S1"]),
+        ("cut FOODS_3_406 by 5%", [forecast("foods_3_406", -5)], []),
         ("cover 90% of foods_3_406", [fill(0.9)], ["FOODS_3_406"]),
         ("fill 95% of demand", [fill(0.95)], []),
     ],
@@ -246,9 +270,109 @@ def test_the_user_is_warned_before_confirming(week):
     llm = FakeLLM(Reply(calls=[fill(0.1)]))
     _, _, shown = talk(week, llm, "S1 needs a 10% fill rate", "n")
     assert "Minimum fill, all items together: no limit -> 10%" in shown
-    assert "you named S1, but no limit here is only for that" in shown
+    assert "you named S1, but no change here is only for that" in shown
     _, _, shown = talk(week, FakeLLM(Reply(calls=[cap(40)])), "cap S2 at $40", "n")
     assert "Check this first" not in shown
+
+
+def test_zero_removes_a_minimum_and_a_forecast_change():
+    limits = apply_calls([least("S1", 500), forecast("item_1", 10)], Constraints(), ["item_1"])
+    assert (limits.min_spend, limits.forecast_changes) == ({"S1": 500}, {"item_1": 10})
+    # A second change replaces the first and doesn't add to it.
+    again = apply_calls([forecast("item_1", -15)], limits, ["item_1"])
+    assert again.forecast_changes == {"item_1": -15}
+    none = apply_calls([least("S1", 0), forecast("item_1", 0)], limits, ["item_1"])
+    assert none == Constraints()
+
+
+def test_a_forecast_change_is_solved_with_the_new_demand(week):
+    item = solve(week, week.limits).orders.idxmax()
+    llm = FakeLLM(Reply(calls=[forecast(f"item {item}", 50)]))
+    constraints, plan, shown = talk(week, llm, f"{item} up 50%", "y")
+    assert constraints.forecast_changes == {item: 50}
+    assert plan.expected_cost == solve(week, constraints).expected_cost
+    assert f"Forecast for {item}: the model's -> 50% higher than the model's" in shown
+    assert "With the new forecast, the current orders would cost" in shown
+    assert f"{{forecast_{item}}}: the forecast for {item} is now 50% higher" in llm.prompts[0]
+
+
+def test_a_question_is_answered_without_a_confirmation(week):
+    llm = FakeLLM(Reply(calls=[show("orders", "all")]))
+    constraints, plan, shown = talk(week, llm, "how much from each supplier?")
+    assert constraints == week.limits
+    assert "What to order from each supplier this week:" in shown
+    assert f"{plan.orders.sum()}" in shown
+    # The LLM is told that there was an answer, but not what it says.
+    assert llm.answers == [("The user has seen the answers. You haven't.", False)]
+
+
+def test_questions_are_answered_after_the_change(week):
+    before = solve(week, week.limits)
+    llm = FakeLLM(Reply(calls=[show("orders", "S2"), cap(0)]))
+    _, _, shown = talk(week, llm, "drop S2 and show its orders", "y")
+    assert spend_by_supplier(week, before.orders)["S2"] > 0
+    assert "Nothing is ordered from S2 this week." in shown
+    assert "in place. The user has seen the answers" in llm.answers[0][0]
+
+
+def test_a_question_about_an_unknown_name_changes_nothing(week):
+    llm = FakeLLM(Reply(calls=[cap(40), show("stockout", "item B")]))
+    constraints, _, shown = talk(week, llm, "cap S2 at 40, and the risk for item B?")
+    assert constraints == week.limits
+    assert 'There is no "B" in this plan' in shown
+    assert llm.answers[0][1] is True
+
+
+# A minimum above the whole budget, so that it can't fit.
+@pytest.fixture
+def too_much(week):
+    return round(week.limits.budget + 100, 2)
+
+
+def test_going_over_the_budget_needs_a_choice_and_is_stated(week, too_much):
+    llm = FakeLLM(Reply(calls=[least("S1", too_much)]))
+    constraints, plan, shown = talk(week, llm, "S1 minimum", "y", "over")
+    spend = spend_by_supplier(week, plan.orders)
+    assert spend["S1"] >= too_much
+    assert constraints.budget == week.limits.budget
+    assert constraints.over["budget"] == pytest.approx(100, abs=2)
+    assert f"${constraints.over['budget']:,.2f} over the total budget of" in shown
+    assert "That leaves no room for an order from S2 and S3." in shown
+    assert "(OVER by $" in shown
+    assert "agreed to go over the total budget by" in llm.answers[0][0]
+    assert "{over_the_limits}" in llm.prompts[0]
+
+
+@pytest.mark.parametrize("choice", ["without", "", "yes"])
+def test_a_minimum_that_does_not_fit_is_never_forced(week, too_much, choice):
+    before = solve(week, week.limits)
+    llm = FakeLLM(Reply(calls=[least("S1", too_much)]))
+    constraints, plan, _ = talk(week, llm, "S1 minimum", "y", choice)
+    assert constraints == week.limits
+    assert plan.orders.equals(before.orders)
+
+
+def test_leaving_the_minimum_out_keeps_the_rest_of_the_request(week, too_much):
+    llm = FakeLLM(Reply(calls=[least("S1", 10)]), Reply(calls=[least("S1", too_much), cap(40)]))
+    constraints, plan, shown = talk(week, llm, "a", "y", "b", "y", "without")
+    assert (constraints.min_spend, constraints.supplier_caps) == ({"S1": 10}, {"S2": 40})
+    assert fits(week, plan.orders, constraints)
+    assert "was left out" in llm.answers[1][0]
+
+
+def test_an_agreed_overrun_is_only_asked_about_again_if_it_grows(week, too_much):
+    llm = FakeLLM(
+        Reply(calls=[least("S1", too_much)]),
+        Reply(calls=[cap(5000)]),
+        Reply(calls=[least("S1", too_much + 50)]),
+        Reply(calls=[Call("1", "set_budget", {"max_spend": 9999})]),
+    )
+    typed = "a", "y", "over", "b", "y", "c", "y", "", "d", "y"
+    constraints, _, shown = talk(week, llm, *typed)
+    assert shown.count("fit in the other limits") == 2
+    assert constraints.min_spend == {"S1": too_much}
+    assert constraints.over == {}  # the new budget is enough
+    assert not llm.replies
 
 
 # From here on, the real Anthropic client runs against a fake API.

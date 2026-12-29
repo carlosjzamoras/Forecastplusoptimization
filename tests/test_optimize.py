@@ -8,6 +8,7 @@ from src.optimize import (
     CURVE,
     LINES,
     Infeasible,
+    closest_orders,
     demand_scenarios,
     expected_costs,
     filled_share,
@@ -20,6 +21,11 @@ from src.optimize import (
 
 def problem(seed, n_items):
     """Return random stock, costs and demand scenarios."""
+    stock, costs, forecasts = problem_forecasts(seed, n_items)
+    return stock, costs, demand_scenarios(forecasts)
+
+
+def problem_forecasts(seed, n_items):
     rng = np.random.default_rng(seed)
     items = pd.Index([f"item_{i}" for i in range(n_items)], name="item_id")
     q50 = rng.gamma(1, 5, n_items)
@@ -28,7 +34,7 @@ def problem(seed, n_items):
     forecasts = pd.DataFrame({"q50": q50, "q80": q80, "q95": q95, "tail": q95 * 1.3}, index=items)
     price = pd.Series(rng.uniform(1, 20, n_items).round(2), index=items)
     stock = pd.Series(rng.integers(0, 6, n_items), index=items)
-    return stock, item_costs(price), demand_scenarios(forecasts)
+    return stock, item_costs(price), forecasts
 
 
 def best_target(demand, costs):
@@ -232,3 +238,77 @@ def test_bad_inputs_are_an_error():
         optimize_orders(stock.iloc[::-1], costs, demand)
     with pytest.raises(ValueError, match="missing"):
         optimize_orders(stock, costs.assign(unit_cost=np.nan), demand)
+
+
+def two_suppliers(seed, n_items):
+    stock, costs, demand = problem(seed, n_items)
+    names = ["A" if i % 2 else "B" for i in range(n_items)]
+    return stock, costs, demand, pd.Series(names, index=stock.index)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_with_a_minimum_order_nothing_cheaper_exists(seed):
+    stock, costs, demand, supplier = two_suppliers(seed, 3)
+    free = optimize_orders(stock, costs, demand).orders
+    b = supplier == "B"
+    least = int(free[b].sum()) + 5  # more than anyone would order without it
+    solution = optimize_orders(
+        stock, costs, demand, budget=1e4, supplier=supplier, min_units={"B": least}
+    )
+    most = free + np.where(b, least, 0)
+    cheapest = min(
+        sum(expected_costs(pd.Series(orders, index=stock.index), stock, costs, demand))
+        for orders in product(*(range(n + 1) for n in most))
+        if np.dot(orders, b) >= least
+    )
+    assert solution.orders[b].sum() == least
+    assert solution.expected_cost == pytest.approx(cheapest)
+
+
+def test_a_minimum_is_met_even_without_any_demand():
+    stock, costs, demand, supplier = two_suppliers(0, 6)
+    orders = optimize_orders(
+        stock + 1000, costs, demand, supplier=supplier, min_spend={"A": 500}
+    ).orders
+    spend = orders * costs["unit_cost"]
+    assert 500 <= spend[supplier == "A"].sum() < 500 + costs["unit_cost"].max()
+    assert (orders[supplier == "B"] == 0).all()
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_value_of_a_minimum_lies_between_a_lower_and_a_higher_one(seed):
+    stock, costs, demand, supplier = two_suppliers(seed, 100)
+    free = optimize_orders(stock, costs, demand).orders
+    least = round(1.3 * (free * costs["unit_cost"])[supplier == "A"].sum())
+    values = limit_values(stock, costs, demand, supplier=supplier, min_spend={"A": least})
+    low, same, high = (
+        optimize_orders(
+            stock, costs, demand, supplier=supplier, min_spend={"A": dollars}
+        ).expected_cost
+        for dollars in (least - 30, least, least + 30)
+    )
+    # Each extra dollar costs at least as much as the last, apart from rounding to whole units.
+    value = values["min_order_spend_A"]
+    assert 0 < (same - low) / 30 <= value + 0.001
+    assert value <= (high - same) / 30 + 0.001
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_the_overrun_is_as_small_as_it_can_be(seed):
+    stock, costs, demand, supplier = two_suppliers(seed, 4)
+    limits = {"supplier": supplier, "min_units": {"A": 9, "B": 3}}
+    with pytest.raises(Infeasible):
+        optimize_orders(stock, costs, demand, budget=5, **limits)
+    orders = closest_orders(stock, costs, demand, budget=5, **limits)
+    cheapest = costs["unit_cost"].groupby(supplier).min()
+    spend = (orders * costs["unit_cost"]).sum()
+    assert spend == pytest.approx(9 * cheapest["A"] + 3 * cheapest["B"])
+    assert orders.groupby(supplier).sum().to_dict() == {"A": 9, "B": 3}
+
+
+def test_bad_minimums_are_an_error():
+    stock, costs, demand, supplier = two_suppliers(0, 4)
+    with pytest.raises(ValueError, match="No items from supplier C"):
+        optimize_orders(stock, costs, demand, supplier=supplier, min_units={"C": 1})
+    with pytest.raises(ValueError, match="minimum spend for A must be zero or more"):
+        optimize_orders(stock, costs, demand, supplier=supplier, min_spend={"A": -1})

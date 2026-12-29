@@ -10,12 +10,17 @@ import re
 
 from src.optimize import expected_costs, limit_values
 from src.plan import (
+    change_text,
     join_names,
+    kept_cost,
     limit_arguments,
     limit_names,
+    minimum_effect,
     money,
+    overruns,
     planned_fill,
     spend_by_supplier,
+    with_forecast,
 )
 
 N_ITEMS = 3  # the largest order changes that are listed
@@ -45,7 +50,9 @@ once. Leave out what matters least.
 order costs to buy, which is spend. Don't mix them up.
 - Start with the planned cost and why it changes, then which orders or spend change, then \
 which limits hold the plan back. Use because, as, so and since only for a reason that the \
-facts show, and otherwise while, and or but."""
+facts show, and otherwise while, and or but.
+- If there are facts whose names start with over_ or overstock_, use them before any others, \
+because the manager has to know about them."""
 
 
 def _move(subject, before, after, text, digits=2, unit="", guess="", plural=False):
@@ -68,13 +75,34 @@ def build_facts(week, before, after, old, new):
         elif was[key][1] != value:
             facts[f"new_limit_{key}"] = f"{name} goes from {was[key][1]} to {value}"
 
+    if new.over:
+        # One fact however many limits it is, so that the most important ones all fit.
+        exceeded = [f"{name} of {limit} by {much}" for name, limit, much in overruns(new, new.over)]
+        facts["over_the_limits"] = f"the order goes over {join_names(exceeded)}"
+    for supplier in sorted({*new.min_spend, *new.min_units}):
+        _, _, units, dollars = minimum_effect(with_forecast(week, new), after, supplier)
+        if units > 0:
+            added = f"{units:,.0f} units of overstock worth {money(dollars)}"
+            facts[f"overstock_{supplier}"] = f"the {supplier} minimum adds {added}"
+
     guess = "an estimated "
+    for item in [*new.forecast_changes, *(set(old.forecast_changes) - set(new.forecast_changes))]:
+        change = new.forecast_changes.get(item)
+        if change != old.forecast_changes.get(item):
+            now_is = "back to the model's" if change is None else f"now {change_text(change)}"
+            facts[f"forecast_{item}"] = f"the forecast for {item} is {now_is}"
+    if any(name.startswith("forecast_") for name in facts):
+        kept = money(kept_cost(week, before, new))
+        facts["cost_of_the_old_orders"] = (
+            f"the old orders would cost {guess}{kept} with the new forecast"
+        )
+    weeks = with_forecast(week, old), with_forecast(week, new)
     facts["planned_cost"] = _move(
         "planned cost", before.expected_cost, after.expected_cost, money, guess=guess
     )
     parts = [
-        expected_costs(plan.orders, week.stock, week.costs, week.demand)
-        for plan in (before, after)
+        expected_costs(plan.orders, then.stock, then.costs, then.demand)
+        for then, plan in zip(weeks, (before, after), strict=True)
     ]
     facts["shortage_cost"] = _move(
         "the cost of running short", parts[0][0], parts[1][0], money, guess=guess
@@ -82,7 +110,10 @@ def build_facts(week, before, after, old, new):
     facts["holding_cost"] = _move(
         "the cost of leftover stock", parts[0][1], parts[1][1], money, guess=guess
     )
-    fill = [100 * planned_fill(week, plan.orders) for plan in (before, after)]
+    fill = [
+        100 * planned_fill(then, plan.orders)
+        for then, plan in zip(weeks, (before, after), strict=True)
+    ]
     facts["demand_filled"] = _move(
         "the share of demand covered", *fill, "{:.1f}%".format, 1, guess=guess
     )
@@ -110,7 +141,8 @@ def build_facts(week, before, after, old, new):
             " units",
         )
 
-    worth = limit_values(week.stock, week.costs, week.demand, **limit_arguments(week, new))
+    then = weeks[1]
+    worth = limit_values(then.stock, then.costs, then.demand, **limit_arguments(then, new))
     matter = [key for key in now if round(worth[key], 2) > 0]
     if matter:
         verb = "holds" if len(matter) == 1 else "hold"
@@ -171,6 +203,7 @@ def fill_in(text, facts):
 def plain_text(facts):
     """Return an explanation that needs no LLM, for when its text can't be used."""
     text = "{planned_cost}, and {demand_filled}. {limits_that_matter}."
+    text += "".join(f" {{{name}}}." for name in facts if name.startswith(("over_", "overstock_")))
     return fill_in(text, facts)
 
 
