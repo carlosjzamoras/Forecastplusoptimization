@@ -13,7 +13,7 @@ import math
 import os
 from dataclasses import replace
 
-from src.explain import build_facts, explain
+from src.explain import build_facts, explain, plain_text
 from src.llm import MODEL, Claude, LLMError
 from src.optimize import Infeasible
 from src.plan import (
@@ -162,19 +162,19 @@ def describe_change(week, orders, old, new):
 
 
 def show_explanation(week, llm, request, before, after, old, new, show):
-    """Explain the change below the report. If that fails, the report still stands."""
+    """Explain the change below the report, without the LLM if its text can't be used."""
     if (after.orders == before.orders).all():
         return  # the report has already said so
     try:
         facts = build_facts(week, before, after, old, new)
-        show("\nIn short: " + explain(llm, request, facts, week.stock.index))
-    except (LLMError, RuntimeError) as error:
+    except RuntimeError as error:
         show(f"\nNo explanation this time: {error}. The report above is complete.")
-    except ValueError as error:
-        show(
-            f"\nNo explanation this time: the model's text failed the number check ({error}). "
-            "The report above comes straight from the solver."
-        )
+        return
+    try:
+        show("\nIn short: " + explain(llm, request, facts, week.stock.index))
+    except (LLMError, ValueError) as error:
+        show(f"\nIn short: {plain_text(facts)}")
+        show(f"(Written without the model this time: {error}.)")
 
 
 def chat(week, llm, read=input, show=print):

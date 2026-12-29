@@ -108,9 +108,10 @@ def test_an_impossible_fill_names_the_highest_possible_one():
     most = float(str(error.value).split("At most ")[1].split("%")[0]) / 100
     assert most == pytest.approx(most_fill(week, week.limits), abs=0.001)
     assert most <= most_fill(week, week.limits)
-    # A tighter cap can also make an earlier minimum impossible.
+    # A tighter cap can also make an earlier minimum impossible. The message names it,
+    # because it may have been set several requests ago.
     solve(week, Constraints(min_fill=0.999))
-    with pytest.raises(Infeasible):
+    with pytest.raises(Infeasible, match="filled with the S1 cap at \\$0.00, and the minimum"):
         solve(week, Constraints(supplier_caps={"S1": 0}, min_fill=0.999))
 
 

@@ -128,6 +128,35 @@ def limit_arguments(week, constraints):
     }
 
 
+def money(amount):
+    return f"${amount:,.2f}"
+
+
+def limit_names(constraints):
+    """Return each limit that is set: what to call it, its value and what loosens it."""
+    names = {}
+    if constraints.budget is not None:
+        value = money(constraints.budget)
+        names["budget"] = ("the total budget", value, "an extra dollar of budget")
+    if constraints.capacity is not None:
+        value = f"{constraints.capacity:,.0f} units"
+        names["capacity"] = ("the unit limit", value, "an extra unit of capacity")
+    for supplier, cap in constraints.supplier_caps.items():
+        names[supplier] = (f"the {supplier} cap", money(cap), f"an extra dollar for {supplier}")
+    if constraints.min_fill is not None:
+        names["min_fill"] = (
+            "the minimum fill",
+            percent(constraints.min_fill),
+            "a minimum fill one percentage point lower",
+        )
+    return names
+
+
+def join_names(names):
+    """Return the names as one phrase, such as "a, b and c"."""
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 def fits(week, orders, constraints):
     """Return whether the orders stay within every limit."""
     spend = spend_by_supplier(week, orders)
@@ -155,11 +184,14 @@ def solve(week, constraints, current=None):
         if not fits(week, solution.orders, constraints):
             most = most_fill(week, constraints)
             if most < wanted - 1e-9:
+                others = limit_names(replace(constraints, min_fill=None)).values()
+                within = " with " if others else ""
+                within += join_names([f"{name} at {value}" for name, value, _ in others])
                 # Rounded down, so that the figure shown can itself be met.
                 raise Infeasible(
                     f"these limits can't all be met. At most {math.floor(most * 1000) / 10:.1f}% "
-                    "of expected demand can be filled within the other limits, and the "
-                    f"minimum is {percent(wanted)}"
+                    f"of expected demand can be filled{within}, and the minimum is "
+                    f"{percent(wanted)}"
                 )
             solution = _cheapest(week, constraints, FILL_GAP)
     if current is not None and fits(week, current, constraints):

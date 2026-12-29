@@ -9,8 +9,8 @@ import pytest
 
 from src import agent
 from src.agent import SYSTEM, TOOLS, apply_calls, chat
-from src.optimize import Infeasible
 from src.llm import MODEL, Call, Claude, LLMError, Reply
+from src.optimize import Infeasible
 from src.plan import SUPPLIERS, Constraints, fits, solve, spend_by_supplier
 from tests.test_plan import make_week
 
@@ -29,7 +29,7 @@ class FakeLLM:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.asked, self.answers, self.prompts = [], [], []
-        self.text = "Planned cost goes {planned_cost}. {limits_that_matter} hold it back."
+        self.text = "{planned_cost}. {limits_that_matter}."
 
     def ask(self, text):
         self.asked.append(text)
@@ -150,20 +150,21 @@ def test_a_change_is_explained_with_the_solver_figures(week):
     llm = FakeLLM(Reply(calls=[cap(40)]))
     _, plan, shown = talk(week, llm, "cap S2 at $40", "y")
     was, now = f"${before.expected_cost:,.2f}", f"${plan.expected_cost:,.2f}"
-    assert f"In short: Planned cost goes from an estimated {was} to {now} (+$" in shown
+    assert f"In short: Planned cost rises from an estimated {was} to {now}. " in shown
     assert "The manager asked: cap S2 at $40" in llm.prompts[0]
 
 
 @pytest.mark.parametrize(
     ("text", "message"),
-    [("It costs $9 more.", "number check"), (LLMError("rate limit"), "rate limit")],
+    [("It costs $9 more.", "is missing"), (LLMError("rate limit"), "rate limit")],
 )
 def test_without_an_explanation_the_change_still_counts(week, text, message):
     llm = FakeLLM(Reply(calls=[cap(40)]))
     llm.text = text
     constraints, _, shown = talk(week, llm, "cap S2 at $40", "y")
     assert constraints.supplier_caps == {"S2": 40}
-    assert "No explanation this time" in shown
+    assert "In short: Planned cost rises from" in shown
+    assert "Written without the model this time" in shown
     assert message in shown
     assert "$9 more" not in shown
     assert "Spend by supplier" in shown

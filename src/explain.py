@@ -1,177 +1,125 @@
 """Explain a changed plan in plain English, with every figure taken from the solver.
 
-The code builds a list of facts from the two plans. The LLM writes the sentences, but it
-puts a fact's name, such as {planned_cost}, wherever a figure belongs. The code rejects the
-text if it has any number of its own, and only then fills the figures in.
+The code builds a list of facts from the two plans. Each is a whole clause, such as "spend
+with S2 falls from $684.28 to $300.00". The LLM picks the facts that matter and joins them
+into sentences by name, as in {spend_S2}. The code rejects the text if it has any number of
+its own or if a clause wouldn't fit its sentence, and only then fills the facts in.
 """
 
 import re
-from dataclasses import dataclass
 
 from src.optimize import expected_costs, limit_values
 from src.plan import (
     SUPPLIERS,
+    join_names,
     limit_arguments,
-    percent,
+    limit_names,
+    money,
     planned_fill,
     spend_by_supplier,
 )
 
-N_ITEMS = 5  # the largest order changes that are listed
+N_ITEMS = 3  # the largest order changes that are listed
+MAX_FACTS = 6
 TRIES = 2
 
 # An explanation that leaves these out doesn't explain the plan.
 REQUIRED = ("planned_cost", "limits_that_matter")
 
-SYSTEM = """You explain to a store manager why this week's order changed.
+SYSTEM = f"""You explain to a store manager why this week's order changed.
 
 A solver chose the orders. You get what the manager asked for and a list of facts from the \
-solver. Each fact has a name in braces, what it measures, and its value. Write three to five \
-short sentences of plain text, with no headings, lists or bold.
+solver. Each fact has a name in braces and a clause that already has its own subject, verb \
+and figures. Write two or three short sentences of plain text by joining facts together.
 
-- Wherever a figure belongs, write the fact's name in braces, such as {planned_cost}. The \
-value is filled in for you, exactly as it is listed, so make the sentence read well with it: \
-"Planned cost goes {planned_cost}."
-- Never write a number yourself, in digits or in words. That includes words such as one, \
-two, half, double and percent. If something has no fact, leave it out.
-- In the same sentence as a figure, say what it measures, using the word given with it.
-- Use {planned_cost} and {limits_that_matter}, and pick the other facts that matter most.
+- Write a fact's name in braces where its clause belongs. The clause replaces the name, so \
+don't put a subject, verb or preposition of your own next to it. Before a name, use only the \
+start of a sentence, a comma, or a joining word: because, as, while, so, and, but, since. \
+After it, use only punctuation or a joining word.
+- If {{a}} is "sales fall from $9 to $5" and {{b}} is "the price rises from $1 to $2", then \
+"{{a}} because {{b}}." is right. "Sales fall to {{a}}" is wrong, because it repeats the clause.
+- Never write a number yourself, in digits or in words, such as one, half, double or percent.
+- Use {{planned_cost}} and {{limits_that_matter}}, and at most {MAX_FACTS} facts in all, each only \
+once. Leave out what matters least.
 - Planned cost is the expected cost of running short and of holding stock. It isn't what the \
 order costs to buy, which is spend. Don't mix them up.
-- Start with what the change does to the planned cost, then say where the orders moved and \
-which limits hold the plan back. Only give a reason that the facts show."""
+- Start with the planned cost and why it changes, then where the orders move, then which \
+limits hold the plan back. Only give a reason that the facts show."""
 
 
-@dataclass(frozen=True)
-class Fact:
-    about: str  # what it measures, told to the LLM
-    value: str  # what is filled in
-    word: str = ""  # must be in the same sentence, or the figure could be about anything
-
-
-def money(amount):
-    return f"${amount:,.2f}"
-
-
-def units(amount):
-    return f"{amount:,.0f}"
-
-
-def _move(before, after, text, digits, unit="", guess="", gap=None):
-    """Describe a change as one value, so that before and after can't be swapped."""
-    # The change is between the figures as shown, so that they always add up.
+def _move(subject, before, after, text, digits=2, unit="", guess="", plural=False):
+    """Return a clause about a change. The code picks the verb, so it can't be wrong."""
     before, after = round(before, digits), round(after, digits)
-    change = after - before
-    if not round(change, digits):
-        return f"unchanged at {guess}{text(after)}{unit}"
-    sign = "+" if change > 0 else "-"
-    size = (gap or text)(abs(change))
-    return f"from {guess}{text(before)} to {text(after)}{unit} ({sign}{size})"
-
-
-def limit_names(constraints):
-    """Return each limit that is set, with what to call it, its value and what loosens it."""
-    names = {}
-    if constraints.budget is not None:
-        names["budget"] = ("the total budget", money(constraints.budget), "extra dollar")
-    if constraints.capacity is not None:
-        names["capacity"] = ("the capacity", f"{constraints.capacity:,.0f} units", "extra unit")
-    for supplier, cap in constraints.supplier_caps.items():
-        names[supplier] = (f"the {supplier} cap", money(cap), "extra dollar")
-    if constraints.min_fill is not None:
-        names["min_fill"] = (
-            "the minimum fill",
-            percent(constraints.min_fill),
-            "percentage point less",
-        )
-    return names
-
-
-def _join(names):
-    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+    end = "" if plural else "s"
+    if before == after:
+        return f"{subject} stay{end} at {guess}{text(after)}{unit}"
+    verb = "rise" if after > before else "fall"
+    return f"{subject} {verb}{end} from {guess}{text(before)} to {text(after)}{unit}"
 
 
 def build_facts(week, before, after, old, new):
-    """Return the facts about a change of plan, by name. `old` and `new` are the limits."""
+    """Return a clause for each fact about a change of plan. `old` and `new` are the limits."""
     facts = {}
     was, now = limit_names(old), limit_names(new)
-    word = {"budget": "budget", "capacity": "capacity", "min_fill": "fill"}
     for key, (name, value, _) in now.items():
-        earlier = was[key][1] if key in was else "no limit"
-        if value != earlier:
-            facts[f"new_limit_{key}"] = Fact(
-                f"{name}, which the manager changed",
-                f"from {earlier} to {value}",
-                word.get(key, key),
-            )
+        if key not in was:
+            facts[f"new_limit_{key}"] = f"{name} is now {value}"
+        elif was[key][1] != value:
+            facts[f"new_limit_{key}"] = f"{name} goes from {was[key][1]} to {value}"
 
-    facts["planned_cost"] = Fact(
-        "planned cost, which is shortage cost plus holding cost",
-        _move(before.expected_cost, after.expected_cost, money, 2, guess="an estimated "),
-        "planned cost",
+    guess = "an estimated "
+    facts["planned_cost"] = _move(
+        "planned cost", before.expected_cost, after.expected_cost, money, guess=guess
     )
     parts = [
         expected_costs(plan.orders, week.stock, week.costs, week.demand)
         for plan in (before, after)
     ]
-    for i, (name, about) in enumerate(
-        [("shortage", "margin lost by running short"), ("holding", "cost of leftover stock")]
-    ):
-        facts[f"{name}_cost"] = Fact(
-            f"{name} cost, the expected {about}",
-            _move(parts[0][i], parts[1][i], money, 2, guess="an estimated "),
-            name,
-        )
+    facts["shortage_cost"] = _move(
+        "the cost of running short", parts[0][0], parts[1][0], money, guess=guess
+    )
+    facts["holding_cost"] = _move(
+        "the cost of leftover stock", parts[0][1], parts[1][1], money, guess=guess
+    )
     fill = [100 * planned_fill(week, plan.orders) for plan in (before, after)]
-    facts["demand_filled"] = Fact(
-        "share of expected demand that stock and orders cover",
-        _move(
-            *fill, "{:.1f}%".format, 1, guess="an estimated ", gap="{:.1f} points".format
-        ),
-        "demand",
+    facts["demand_filled"] = _move(
+        "the share of demand covered", *fill, "{:.1f}%".format, 1, guess=guess
     )
 
     spend = [spend_by_supplier(week, plan.orders) for plan in (before, after)]
-    facts["total_spend"] = Fact(
-        "total spend on the order", _move(spend[0].sum(), spend[1].sum(), money, 2), "spend"
-    )
+    facts["total_spend"] = _move("total spend", spend[0].sum(), spend[1].sum(), money)
     for name in spend[0].index:
-        facts[f"spend_{name}"] = Fact(
-            f"spend with {name}", _move(spend[0][name], spend[1][name], money, 2), name
-        )
-    facts["total_units"] = Fact(
-        "total units ordered",
-        _move(before.orders.sum(), after.orders.sum(), units, 0, " units"),
-        "units",
+        facts[f"spend_{name}"] = _move(f"spend with {name}", spend[0][name], spend[1][name], money)
+    count = "{:,.0f}".format
+    facts["total_units"] = _move(
+        "total units", before.orders.sum(), after.orders.sum(), count, 0, plural=True
     )
 
     change = after.orders - before.orders
-    for name, count, about in [
-        ("orders_changed", (change != 0).sum(), "item orders that change"),
-        ("orders_raised", (change > 0).sum(), "item orders that go up"),
-        ("orders_cut", (change < 0).sum(), "item orders that go down"),
-    ]:
-        facts[name] = Fact(about, f"{count} of {len(change)}", "order")
-    largest = change[change != 0].abs().sort_values(ascending=False, kind="stable")
-    for item in largest.index[:N_ITEMS]:
-        facts[f"units_{item}"] = Fact(
-            f"units ordered of {item}, supplied by {week.supplier[item]}",
-            _move(before.orders[item], after.orders[item], units, 0, " units"),
-            item,
+    changed = change[change != 0].abs().sort_values(ascending=False, kind="stable")
+    verb = "changes" if len(changed) == 1 else "change"
+    facts["orders_changed"] = f"{len(changed)} of {len(change)} item orders {verb}"
+    for item in changed.index[:N_ITEMS]:
+        facts[f"units_{item}"] = _move(
+            f"the {week.supplier[item]} order for {item}",
+            before.orders[item],
+            after.orders[item],
+            count,
+            0,
+            " units",
         )
 
     worth = limit_values(week.stock, week.costs, week.demand, **limit_arguments(week, new))
     matter = [key for key in now if round(worth[key], 2) > 0]
-    facts["limits_that_matter"] = Fact(
-        "the limits that hold the plan back, so loosening them would lower the planned cost",
-        _join([now[key][0] for key in matter]) if matter else "none of the limits",
-    )
+    if matter:
+        verb = "holds" if len(matter) == 1 else "hold"
+        names = join_names([now[key][0] for key in matter])
+        facts["limits_that_matter"] = f"{names} {verb} the plan back"
+    else:
+        facts["limits_that_matter"] = "no limit holds the plan back"
     for key in matter:
-        name, _, step = now[key]
-        facts[f"value_of_{key}"] = Fact(
-            f"how much loosening {name} would lower the planned cost",
-            f"about {money(worth[key])} per {step}",
-            word.get(key, key),
+        facts[f"value_of_{key}"] = (
+            f"{now[key][2]} would lower planned cost by about {money(worth[key])}"
         )
     return facts
 
@@ -184,9 +132,14 @@ NUMBER_WORDS = re.compile(
 )
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
+# A clause can only follow or precede these without breaking the sentence.
+JOINING = r"(?:because|as|while|so|and|but|since|whereas|although|though)"
+BEFORE = re.compile(rf"(?:^|[.!?,;:]\s+|\n\s*|\b{JOINING}\s+)$", re.IGNORECASE)
+AFTER = re.compile(rf"\s*(?:$|[.!?,;:]|\n)|\s+{JOINING}\b", re.IGNORECASE)
+
 
 def check(text, facts, items):
-    """Return what is wrong with the LLM's text, or None if every figure is a fact."""
+    """Return what is wrong with the LLM's text, or None if it can be filled in."""
     used = PLACEHOLDER.findall(text)
     unknown = [name for name in used if name not in facts]
     if unknown:
@@ -194,6 +147,11 @@ def check(text, facts, items):
     missing = [name for name in REQUIRED if name not in used]
     if missing:
         return f"{{{missing[0]}}} is missing"
+    twice = [name for name in used if used.count(name) > 1]
+    if twice:
+        return f"{{{twice[0]}}} is used more than once"
+    if len(used) > MAX_FACTS:
+        return f"it uses {len(used)} facts, and the most is {MAX_FACTS}"
 
     # Names such as S2 and FOODS_3_406 have digits of their own, so set real ones aside.
     names = {*items, *SUPPLIERS}
@@ -208,36 +166,48 @@ def check(text, facts, items):
     if "{" in rest or "}" in rest:
         return "a brace isn't part of a fact's name"
 
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-        said = PLACEHOLDER.sub(" ", sentence)
-        for name in PLACEHOLDER.findall(sentence):
-            word = facts[name].word
-            if not re.search(rf"\b{re.escape(word)}", said, re.IGNORECASE):
-                return f'the sentence with {{{name}}} must say "{word}"'
+    for match in PLACEHOLDER.finditer(text):
+        if not BEFORE.search(text[: match.start()]):
+            return f"the words before {match[0]} don't fit, because it is a whole clause"
+        if not AFTER.match(text[match.end() :]):
+            return f"the words after {match[0]} don't fit, because it is a whole clause"
     return None
 
 
+def fill_in(text, facts):
+    """Replace each name with its clause, with a capital at the start of a sentence."""
+
+    def clause(match):
+        value = facts[match[1]]
+        starts = re.search(r"(?:^|[.!?]\s+|\n\s*)$", text[: match.start()])
+        return value[0].upper() + value[1:] if starts else value
+
+    return PLACEHOLDER.sub(clause, text)
+
+
+def plain_text(facts):
+    """Return an explanation that needs no LLM, for when its text can't be used."""
+    text = "{planned_cost}, and {demand_filled}. {limits_that_matter}."
+    return fill_in(text, facts)
+
+
 def prompt(request, facts):
-    lines = [
-        f"{{{name}}}: {fact.about}" + (f' (say "{fact.word}")' if fact.word else "")
-        + f": {fact.value}"
-        for name, fact in facts.items()
-    ]
+    lines = [f"{{{name}}}: {clause}" for name, clause in facts.items()]
     return "\n".join([f"The manager asked: {request}", "", "Facts:", *lines])
 
 
 def explain(llm, request, facts, items):
-    """Return the explanation with its figures filled in.
+    """Return the explanation with its facts filled in.
 
     Raises ValueError if the LLM's text still fails the check on the last try, and lets
     an LLMError through. Text that failed is never returned.
     """
     message = prompt(request, facts)
     for _ in range(TRIES):
-        text = llm.write(SYSTEM, message)
+        text = llm.write(SYSTEM, message).strip()
         problem = check(text, facts, items)
         if problem is None:
-            return PLACEHOLDER.sub(lambda match: facts[match[1]].value, text)
+            return fill_in(text, facts)
         message = (
             f"{prompt(request, facts)}\n\nYour last try was rejected, because {problem}:\n"
             f"{text}\n\nWrite it again."
