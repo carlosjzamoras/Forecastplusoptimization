@@ -447,6 +447,16 @@ The budget was already used up, so the money taken from S2 moves to S1 and S3, a
 rises by 40% because S2's items run short more often, and the extra units from the other
 suppliers are worth less. This run used the cap as an option, without the LLM.
 
+For the same change made in the chat, Claude Haiku 5.5 joined six facts into this explanation:
+
+> Planned cost rises from an estimated $362.61 to $506.58 as the cost of running short rises
+> from an estimated $314.82 to $419.51. The S2 order for FOODS_3_406 falls from 78 to 9 units,
+> and the S3 order for FOODS_3_711 rises from 22 to 56 units. The total budget and the S2 cap
+> hold the plan back, since an extra dollar for S2 would lower planned cost by about $0.64.
+
+Every clause with a figure comes from the solver. The joining words are Claude's, and the last
+"since" explains only the S2 half of its sentence, which is the kind of slip the code can't catch.
+
 ### The week being planned
 
 By default it is the last forecast date (`--date` picks another). The optimizer is replayed up
