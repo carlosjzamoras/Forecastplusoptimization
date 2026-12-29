@@ -142,7 +142,7 @@ def test_the_sets_share_no_request_and_cover_the_same_categories():
     tune, fresh = map(read_cases, FILES)
     said = [" ".join(case.say).lower() for case in tune + fresh]
     assert len(set(said)) == len(said)
-    assert 30 <= len(said) <= 60
+    assert len(said) >= 50
     assert {case.category for case in fresh} <= {case.category for case in tune}
 
 
@@ -232,3 +232,5 @@ def test_explanations_are_counted_by_try(capsys):
     assert f"passed on try 1: {total - 2}" in text
     assert "passed on try 2: 1" in text
     assert "replaced by the code's own text: 1" in text
+    assert text.count("{planned_cost} is missing: It costs $9.") == 2
+    assert "try 2: {planned_cost} is missing: It costs $8." in text

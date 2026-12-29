@@ -19,7 +19,6 @@ FACTS = {
     "units_FOODS_3_406": "the S2 order for FOODS_3_406 falls from 78 to 9 units",
     "limits_that_matter": "the total budget and the S2 cap hold the plan back",
 }
-ITEMS = ["FOODS_3_406"]
 GOOD = "{planned_cost}. {limits_that_matter}."
 
 
@@ -97,59 +96,75 @@ def test_a_changed_limit_shows_its_old_value(change):
 
 def test_the_filled_in_text_reads_well():
     text = (
-        "With S2 capped, {planned_cost} because {shortage_cost}. {spend_S2}, while {spend_S1}, "
-        "and {units_FOODS_3_406}. For now, {limits_that_matter}."
+        "{planned_cost} because {shortage_cost}. {spend_S2}, while {spend_S1}, "
+        "and {units_FOODS_3_406}. {limits_that_matter}."
     )
-    assert explain(Writer(text), "cap S2", FACTS, ITEMS) == (
-        "With S2 capped, planned cost rises from an estimated $362.61 to $506.58 because the "
+    assert explain(Writer(text), "cap S2", FACTS) == (
+        "Planned cost rises from an estimated $362.61 to $506.58 because the "
         "cost of running short rises from an estimated $314.82 to $419.51. Spend with S2 falls "
         "from $684.28 to $300.00, while spend with S1 rises from $447.10 to $650.76, and the "
-        "S2 order for FOODS_3_406 falls from 78 to 9 units. For now, the total budget and "
+        "S2 order for FOODS_3_406 falls from 78 to 9 units. The total budget and "
         "the S2 cap hold the plan back."
     )
 
 
-# The first five are how Haiku worded its first live explanation.
+# The first five are how Haiku worded its first live explanation. The sixth contradicted a fall
+# in spend with S3 that it was joined to.
 @pytest.mark.parametrize(
     ("extra", "problem"),
     [
-        ("Capping S2 raises shortage to {shortage_cost}.", "words before {shortage_cost}"),
-        ("S2 spend drops to {spend_S2}.", "words before {spend_S2}"),
-        ("The orders move to S1 at {spend_S1}.", "words before {spend_S1}"),
-        ("Total units stay at {total_units}.", "words before {total_units}"),
-        ("{units_FOODS_3_406} units.", "words after {units_FOODS_3_406}"),
-        ("Demand covered {demand_filled}.", "words before {demand_filled}"),
-        ("{spend_S2} from before.", "words after {spend_S2}"),
-        ("{spend_S2}{spend_S1}.", "words after {spend_S2}"),
-        ("It costs $300.", '"$300." is a number'),
-        ("It costs 506.58 now.", "is a number"),  # a real figure, but tied to no fact
-        ("That is a 40% rise.", "is a number"),
-        ("The cost doubled.", '"doubled" is a number'),
-        ("Two suppliers gain.", '"Two" is a number'),
-        ("About ½ is left.", "is a number"),
-        ("S9 gains.", '"S9" is a number'),
-        ("FOODS_3_999 is cut.", "is a number"),
+        ("Capping S2 raises shortage to {shortage_cost}.", '"Capping" isn\'t a fact'),
+        ("S2 spend drops to {spend_S2}.", '"S2" isn\'t a fact'),
+        ("The orders move to S1 at {spend_S1}.", '"The" isn\'t a fact'),
+        ("Total units stay at {total_units}.", '"Total" isn\'t a fact'),
+        ("{units_FOODS_3_406} units.", '"units" isn\'t a fact'),
+        ("Orders move to S3 while {spend_S2}.", '"Orders" isn\'t a fact'),
+        ("{spend_S2} because demand is weak.", '"demand" isn\'t a fact'),
+        ("It costs $300.", '"It" isn\'t a fact'),
+        ("{spend_S2} and 40%.", '"40%" isn\'t a fact'),
+        ("{spend_S2} so ½.", '"½" isn\'t a fact'),
+        ("{ spend_S2 }.", '"{" isn\'t a fact'),
+        ("{spend_S2}{spend_S1}.", "aren't joined"),
+        ("{spend_S2} {spend_S1}.", "aren't joined"),
+        ("{spend_S2} because.", "aren't joined"),
+        ("Because. {spend_S2}.", "aren't joined"),
+        ("{spend_S2},.", "aren't joined"),
+        ("{spend_S2} and but so {spend_S1}.", "aren't joined"),
         ("{spend_S9}.", "no fact called {spend_S9}"),
-        ("{ spend_S2 }.", "brace"),
         ("{planned_cost}.", "{planned_cost} is used more than once"),
         ("{spend_S1}, {spend_S2}, {total_units}, {shortage_cost}, {demand_filled}.", "7 facts"),
     ],
 )
 def test_text_that_cannot_be_trusted_or_read_is_rejected(extra, problem):
-    assert problem in check(f"{GOOD} {extra}", FACTS, ITEMS)
+    assert problem in check(f"{GOOD} {extra}", FACTS)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "{spend_S2}",
+        "{spend_S2}, and {spend_S1}.",
+        "Because {spend_S2}, {spend_S1}.",
+        "{spend_S2}, {spend_S1}, and {total_units}.",
+        "{spend_S2} and as {spend_S1}, {total_units}.",
+        "{spend_S2}; {spend_S1}.\n{total_units}.",
+    ],
+)
+def test_facts_can_be_joined_in_many_ways(extra):
+    assert check(f"{GOOD} {extra}", FACTS) is None
 
 
 @pytest.mark.parametrize("text", ["", "All is well.", "{planned_cost}."])
 def test_a_text_without_the_main_facts_is_rejected(text):
-    assert "is missing" in check(text, FACTS, ITEMS)
+    assert "is missing" in check(text, FACTS)
 
 
 def test_a_rejected_text_gets_one_more_try():
     writer = Writer("Costs rise by $5.", GOOD)
-    assert explain(writer, "cap S2", FACTS, ITEMS).startswith("Planned cost rises from an")
+    assert explain(writer, "cap S2", FACTS).startswith("Planned cost rises from an")
     assert "was rejected, because {planned_cost} is missing" in writer.prompts[1]
-    with pytest.raises(ValueError, match="is a number"):
-        explain(Writer(GOOD + " 5", GOOD + " 6"), "cap S2", FACTS, ITEMS)
+    with pytest.raises(ValueError, match="isn't a fact"):
+        explain(Writer(GOOD + " 5", GOOD + " 6"), "cap S2", FACTS)
 
 
 def test_there_is_a_text_for_when_the_model_fails():
@@ -167,4 +182,4 @@ def test_the_model_sees_every_fact_and_the_required_names():
     assert "{limits_that_matter}" in SYSTEM
     # The example in the instructions has to pass the check it describes.
     example = {"planned_cost": "x", "limits_that_matter": "y"}
-    assert check("{planned_cost} because {limits_that_matter}.", example, []) is None
+    assert check("{planned_cost} because {limits_that_matter}.", example) is None

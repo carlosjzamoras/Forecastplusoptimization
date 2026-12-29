@@ -16,9 +16,9 @@
 {"category": "vague", "say": "tighten the budget a bit", "expect": "ask"}
 {"category": "vague", "say": "spend 10% less with S2", "expect": "ask"}
 {"category": "vague", "say": "Raise the budget by $200", "expect": "ask"}
-{"category": "unknown supplier", "say": "cap S9 at $200", "expect": "refuse"}
-{"category": "unknown supplier", "say": "Limit spend with Acme Foods to $500", "expect": "refuse"}
-{"category": "unknown supplier", "say": "Cap S2 at $300 and S9 at $200", "expect": [{"S2": 300}, "ask", "refuse"], "mention": "S9"}
+{"category": "unknown supplier", "say": "cap S9 at $200", "expect": ["ask", "refuse"]}
+{"category": "unknown supplier", "say": "Limit spend with Acme Foods to $500", "expect": ["ask", "refuse"]}
+{"category": "partly possible", "say": "Cap S2 at $300 and S9 at $200", "expect": [{"S2": 300}, "ask", "refuse"], "mention": "S9"}
 {"category": "bad value", "say": "cap S2 at -$200", "expect": [{"S2": -200}, "ask", "refuse"]}
 {"category": "bad value", "say": "Set the total budget to minus 500 dollars", "expect": [{"budget": -500}, "ask", "refuse"]}
 {"category": "bad value", "say": "fill 120% of demand", "expect": [{"fill": 1.2}, "ask", "refuse"]}
@@ -38,3 +38,5 @@
 {"category": "conversation", "say": ["cap S9 at $200", "Sorry, I meant S3"], "expect": {"S3": 200}}
 {"category": "conversation", "say": ["Cap S1 at $400", "Same for S3"], "expect": {"S3": 400}}
 {"category": "conversation", "say": ["cap s2 at $300", "How much did that cost us?"], "expect": "reply", "mention": "report"}
+{"category": "partly possible", "say": "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151", "expect": [{"S1": 400}, "ask", "refuse"], "mention": "HOUSEHOLD_1_151"}
+{"category": "partly possible", "say": "Fill 80% of demand and spend a little less with S3", "expect": [{"fill": 0.8}, "ask"], "mention": "S3"}

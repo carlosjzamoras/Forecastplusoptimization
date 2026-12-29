@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.agent import SYSTEM, TOOLS, apply_calls, require_key
-from src.explain import TRIES, build_facts, explain
+from src.explain import TRIES, build_facts, check, explain
 from src.llm import MODEL, PRICES, Call, Claude, LLMError, Unavailable
 from src.plan import SUPPLIERS, Constraints, add_week_options, read_week, solve, spend_by_supplier
 
@@ -301,25 +301,39 @@ def explanation_report(week, make_llm, repeats):
             jobs += [(request, build_facts(week, before, after, week.limits, limits))] * repeats
 
     def work(job):
-        """Return the explanation, or None, how many tries it took and what went wrong."""
+        """Return the explanation, or None, how many tries it took and what was rejected."""
         request, facts = job
-        llm, tries = make_llm(), []
+        llm, texts = make_llm(), []
         write = llm.write
-        llm.write = lambda *args: tries.append(args) or write(*args)
+
+        def keep(system, message):
+            texts.append("")  # counts the try even if it fails
+            texts[-1] = write(system, message).strip()
+            return texts[-1]
+
+        llm.write = keep
         try:
-            return explain(llm, request, facts, week.stock.index), len(tries), None
+            text = explain(llm, request, facts)
         except Unavailable:
             raise
-        except (LLMError, ValueError) as error:
-            return None, len(tries), f"{request}: {error}"
+        except (LLMError, ValueError):
+            text = None
+        rejected = [
+            f"{request}, try {number}: {problem}: {' '.join(tried.split())}"
+            for number, tried in enumerate(texts, 1)
+            if (problem := check(tried, facts))
+        ]
+        return text, len(texts), rejected
 
     results = in_parallel(work, jobs)
     passed = Counter(tries for text, tries, _ in results if text)
-    problems = [problem for _, _, problem in results if problem]
+    failed = sum(text is None for text, _, _ in results)
+    rejected = [problem for _, _, problems in results for problem in problems]
     lines = [f"{len(jobs)} explanations of {len(jobs) // repeats} changes, {repeats} each"]
     lines += [f"  passed on try {n}: {passed[n]}" for n in range(1, TRIES + 1)]
-    lines += [f"  replaced by the code's own text: {len(problems)}"]
-    lines += [f"    {problem}" for problem in problems]
+    lines += [f"  replaced by the code's own text: {failed}"]
+    if rejected:
+        lines += ["", "Rejected:", *(f"- {problem}" for problem in rejected)]
     lines += ["", "One of each to read, because the checks can't judge the reasoning:"]
     lines += [f"- {text}" for text, _, _ in results[::repeats] if text]
     return "\n".join(lines)

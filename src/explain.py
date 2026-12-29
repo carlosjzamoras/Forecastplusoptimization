@@ -2,15 +2,14 @@
 
 The code builds a list of facts from the two plans. Each is a whole clause, such as "spend
 with S2 falls from $684.28 to $300.00". The LLM picks the facts that matter and joins them
-into sentences by name, as in {spend_S2}. The code rejects the text if it has any number of
-its own or if a clause wouldn't fit its sentence, and only then fills the facts in.
+into sentences by name, as in {spend_S2}. The code rejects the text if it has any other words
+than joining words, such as "because", and only then fills the facts in.
 """
 
 import re
 
 from src.optimize import expected_costs, limit_values
 from src.plan import (
-    SUPPLIERS,
     join_names,
     limit_arguments,
     limit_names,
@@ -26,25 +25,27 @@ TRIES = 2
 # An explanation that leaves these out doesn't explain the plan.
 REQUIRED = ("planned_cost", "limits_that_matter")
 
+# The only words of its own that the LLM may use.
+WORDS = "because as while so and but since whereas although though".split()
+
 SYSTEM = f"""You explain to a store manager why this week's order changed.
 
 A solver chose the orders. You get what the manager asked for and a list of facts from the \
 solver. Each fact has a name in braces and a clause that already has its own subject, verb \
-and figures. Write two or three short sentences of plain text by joining facts together.
+and figures. Write two or three short sentences by joining facts together.
 
-- Write a fact's name in braces where its clause belongs. The clause replaces the name, so \
-don't put a subject, verb or preposition of your own next to it. Before a name, use only the \
-start of a sentence, a comma, or a joining word: because, as, while, so, and, but, since. \
-After it, use only punctuation or a joining word.
+- Write only names in braces, commas, periods and these joining words: {", ".join(WORDS)}. \
+No other word is allowed, because it would be a claim that no fact backs. The clause replaces \
+the name.
 - If {{a}} is "sales fall from $9 to $5" and {{b}} is "the price rises from $1 to $2", then \
-"{{a}} because {{b}}." is right. "Sales fall to {{a}}" is wrong, because it repeats the clause.
-- Never write a number yourself, in digits or in words, such as one, half, double or percent.
+"{{a}} because {{b}}." is right. "Sales fall to {{a}}." and "Demand is weak, so {{a}}." are wrong.
 - Use {{planned_cost}} and {{limits_that_matter}}, and at most {MAX_FACTS} facts in all, each only \
 once. Leave out what matters least.
 - Planned cost is the expected cost of running short and of holding stock. It isn't what the \
 order costs to buy, which is spend. Don't mix them up.
-- Start with the planned cost and why it changes, then where the orders move, then which \
-limits hold the plan back. Only give a reason that the facts show."""
+- Start with the planned cost and why it changes, then which orders or spend change, then \
+which limits hold the plan back. Use because, as, so and since only for a reason that the \
+facts show, and otherwise while, and or but."""
 
 
 def _move(subject, before, after, text, digits=2, unit="", guess="", plural=False):
@@ -124,21 +125,17 @@ def build_facts(week, before, after, old, new):
     return facts
 
 
-NUMBER_WORDS = re.compile(
-    r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen"
-    r"|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?"
-    r"|dozens?|half|halves|halved?|thirds?|quarters?|twice|doubl\w+|tripl\w+|percent\w*)\b",
-    re.IGNORECASE,
-)
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
-# A clause can only follow or precede these without breaking the sentence.
-JOINING = r"(?:because|as|while|so|and|but|since|whereas|although|though)"
-BEFORE = re.compile(rf"(?:^|[.!?,;:]\s+|\n\s*|\b{JOINING}\s+)$", re.IGNORECASE)
-AFTER = re.compile(rf"\s*(?:$|[.!?,;:]|\n)|\s+{JOINING}\b", re.IGNORECASE)
+# The only text allowed is facts with punctuation or up to two joining words between them.
+JOIN = rf"(?:(?:{'|'.join(WORDS)})\s+){{0,2}}"
+FACT = r"\{\w+\}"
+SHAPE = re.compile(
+    rf"{JOIN}{FACT}(?:(?:[.;]\s+|,\s+|\s+(?=[a-z])){JOIN}{FACT})*\.?", re.IGNORECASE
+)
 
 
-def check(text, facts, items):
+def check(text, facts):
     """Return what is wrong with the LLM's text, or None if it can be filled in."""
     used = PLACEHOLDER.findall(text)
     unknown = [name for name in used if name not in facts]
@@ -152,25 +149,11 @@ def check(text, facts, items):
         return f"{{{twice[0]}}} is used more than once"
     if len(used) > MAX_FACTS:
         return f"it uses {len(used)} facts, and the most is {MAX_FACTS}"
-
-    # Names such as S2 and FOODS_3_406 have digits of their own, so set real ones aside.
-    names = {*items, *SUPPLIERS}
-    words = PLACEHOLDER.sub(" ", text)
-    rest = re.sub(r"\w+", lambda word: "" if word[0] in names else word[0], words)
-    # isnumeric also catches characters such as ½.
-    number = next((word for word in rest.split() if any(c.isnumeric() for c in word)), None)
-    if number is None and (found := NUMBER_WORDS.search(rest) or re.search(r"[$%]", rest)):
-        number = found[0]
-    if number is not None:
-        return f'"{number}" is a number that isn\'t a fact in braces'
-    if "{" in rest or "}" in rest:
-        return "a brace isn't part of a fact's name"
-
-    for match in PLACEHOLDER.finditer(text):
-        if not BEFORE.search(text[: match.start()]):
-            return f"the words before {match[0]} don't fit, because it is a whole clause"
-        if not AFTER.match(text[match.end() :]):
-            return f"the words after {match[0]} don't fit, because it is a whole clause"
+    for word in re.findall(r"[^\s.,;]+", PLACEHOLDER.sub(" ", text)):
+        if word.lower() not in WORDS:
+            return f'"{word}" isn\'t a fact, a joining word, a comma or a period'
+    if not SHAPE.fullmatch(text):
+        return "the facts aren't joined into whole sentences"
     return None
 
 
@@ -196,7 +179,7 @@ def prompt(request, facts):
     return "\n".join([f"The manager asked: {request}", "", "Facts:", *lines])
 
 
-def explain(llm, request, facts, items):
+def explain(llm, request, facts):
     """Return the explanation with its facts filled in.
 
     Raises ValueError if the LLM's text still fails the check on the last try, and lets
@@ -205,7 +188,7 @@ def explain(llm, request, facts, items):
     message = prompt(request, facts)
     for _ in range(TRIES):
         text = llm.write(SYSTEM, message).strip()
-        problem = check(text, facts, items)
+        problem = check(text, facts)
         if problem is None:
             return fill_in(text, facts)
         message = (

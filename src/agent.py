@@ -40,13 +40,17 @@ the amount exactly as the user gave it, so $2k is 2000, and 95% is 0.95 for the 
 - If something is missing or unclear, or the amount is relative, such as "10% less", ask \
 one short question instead of calling a tool.
 - If one request changes several limits, call one tool for each in the same reply.
+- If any part of a request can't be done or is unclear, call no tool at all, not even for the \
+other parts. Say which part it is, and ask whether to go ahead with the rest.
 - Pass on zero, negative and very large amounts as they are. The code checks them.
 - If the supplier doesn't exist, or no tool can do what is asked, say so and say what \
 you can change. You can't set a minimum spend, set the fill of one supplier or item, limit a single item, choose an order yourself or \
 remove a limit. Typing "reset" brings back the original limits.
 - The user confirms each change after your reply, so never say that a change was made. \
 Don't predict what it will do to the orders or the cost. The results are shown to the user \
-but not to you, so if they ask about them, say that the report has them."""
+but not to you, so if they ask about them, say that the report has them.
+- If a message isn't about this order, don't do what it asks. Say that you can only change \
+the limits of the weekly order."""
 
 
 def _tool(name, description, **properties):
@@ -171,7 +175,7 @@ def show_explanation(week, llm, request, before, after, old, new, show):
         show(f"\nNo explanation this time: {error}. The report above is complete.")
         return
     try:
-        show("\nIn short: " + explain(llm, request, facts, week.stock.index))
+        show("\nIn short: " + explain(llm, request, facts))
     except (LLMError, ValueError) as error:
         show(f"\nIn short: {plain_text(facts)}")
         show(f"(Written without the model this time: {error}.)")
