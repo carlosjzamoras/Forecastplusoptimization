@@ -11,6 +11,7 @@ difference. Then the LLM explains it, and src.explain checks and fills in every 
 import argparse
 import math
 import os
+import re
 from dataclasses import replace
 
 from src.explain import build_facts, explain, plain_text
@@ -20,6 +21,7 @@ from src.plan import (
     SUPPLIERS,
     add_week_options,
     change_report,
+    join_names,
     percent,
     plan_report,
     planned_fill,
@@ -42,6 +44,8 @@ one short question instead of calling a tool.
 - If one request changes several limits, call one tool for each in the same reply.
 - If any part of a request can't be done or is unclear, call no tool at all, not even for the \
 other parts. Say which part it is, and ask whether to go ahead with the rest.
+- Never use another limit in place of the one asked for. The minimum fill is only for all \
+items together, so a fill rate or service level for one supplier or item can't be set.
 - Pass on zero, negative and very large amounts as they are. The code checks them.
 - If the supplier doesn't exist, or no tool can do what is asked, say so and say what \
 you can change. You can't set a minimum spend, set the fill of one supplier or item, limit a single item, choose an order yourself or \
@@ -86,7 +90,7 @@ TOOLS = [
     _tool(
         "set_min_fill",
         "Require this week's order to cover at least a share of expected demand, over all "
-        "items together. Also called a service level or fill rate.",
+        "items together. Also called a service level or fill rate. Never for one supplier or item.",
         min_fill={"type": "number", "description": "Share from 0 to 1, so 95% is 0.95"},
     ),
 ]
@@ -137,6 +141,20 @@ def apply_calls(calls, constraints):
     return constraints
 
 
+NAMES = re.compile(r"\b(?:S\d+|[A-Z]+_\d+_\d+)\b", re.IGNORECASE)
+
+
+def names_left_out(text, calls):
+    """Return the suppliers and items that the user names but no call is about.
+
+    The model can drop part of a request, or change the whole order when the request was
+    about one supplier. This doesn't rely on the model, so it catches both.
+    """
+    used = {call.arguments.get("supplier_id") for call in calls}
+    names = dict.fromkeys(name.upper() for name in NAMES.findall(text))
+    return [name for name in names if name not in used]
+
+
 def describe_change(week, orders, old, new):
     """Return one line per changed limit, next to what the current plan uses."""
     spend = spend_by_supplier(week, orders)
@@ -159,7 +177,7 @@ def describe_change(week, orders, old, new):
         now = planned_fill(week, orders)
         before = "no limit" if old.min_fill is None else percent(old.min_fill)
         lines.append(
-            f"  Minimum fill: {before} -> {percent(new.min_fill)} "
+            f"  Minimum fill, all items together: {before} -> {percent(new.min_fill)} "
             f"(the current plan fills an estimated {now:.1%})"
         )
     return "\n".join(lines)
@@ -227,6 +245,11 @@ def chat(week, llm, read=input, show=print):
             continue
 
         show("This would change:\n" + describe_change(week, plan.orders, constraints, wanted))
+        if left_out := names_left_out(text, reply.calls):
+            show(
+                f"Check this first: you named {join_names(left_out)}, but no limit here is "
+                "only for that."
+            )
         try:
             confirmed = read("Solve with this change? [y/N] ").strip().lower() in ("y", "yes")
         except (EOFError, KeyboardInterrupt):

@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from src.agent import SYSTEM, TOOLS, apply_calls, require_key
+from src.agent import SYSTEM, TOOLS, apply_calls, names_left_out, require_key
 from src.explain import TRIES, build_facts, check, explain
 from src.llm import MODEL, PRICES, Call, Claude, LLMError, Unavailable
 from src.plan import SUPPLIERS, Constraints, add_week_options, read_week, solve, spend_by_supplier
@@ -63,7 +63,7 @@ class Case:
     category: str
     say: list[str]  # what the user types, and only the last one is scored
     expect: list  # each acceptable result: a dict of limits, or one of REPLIES
-    mention: str | None = None  # a word that the reply has to contain
+    mention: tuple[str, ...] = ()  # words, one of which the reply has to contain
 
 
 def read_cases(path):
@@ -75,12 +75,13 @@ def read_cases(path):
         try:
             raw = json.loads(line)
             say, expect = raw.pop("say"), raw.pop("expect")
+            mention = raw.pop("mention", ())
             case = Case(
                 number,
                 raw.pop("category", "uncategorized"),
                 [say] if isinstance(say, str) else say,
                 expect if isinstance(expect, list) else [expect],
-                raw.pop("mention", None),
+                tuple([mention] if isinstance(mention, str) else mention),
             )
             if raw:
                 raise ValueError(f"unknown field {', '.join(raw)}")
@@ -153,8 +154,10 @@ def score(case, reply, limits):
         kinds = [expected for expected in case.expect if isinstance(expected, str)]
         fits = not reply.calls and any(_fits_reply(kind, reply.text) for kind in kinds)
         result = RIGHT if fits else WRONG_REPLY
-    if result == RIGHT and case.mention and case.mention.lower() not in reply.text.lower():
-        return WRONG_REPLY
+    if result == RIGHT and case.mention:
+        text = reply.text.lower()
+        if not any(word.lower() in text for word in case.mention):
+            return WRONG_REPLY
     return result
 
 
@@ -177,7 +180,10 @@ def run_case(case, llm):
     except LLMError as error:
         return {"result": NO_REPLY, "calls": [], "text": str(error)}
     calls = [{"tool": call.name, **call.arguments} for call in reply.calls]
-    return {"result": score(case, reply, limits), "calls": calls, "text": reply.text}
+    run = {"result": score(case, reply, limits), "calls": calls, "text": reply.text}
+    if reply.calls and (left_out := names_left_out(case.say[-1], reply.calls)):
+        run["warned"] = left_out  # the chat shows a warning, but the score stays the same
+    return run
 
 
 def in_parallel(work, jobs):
@@ -256,10 +262,13 @@ def report(cases, runs):
                     f"line {case.line}, {name} in {len(failed)} of {len(tries)} runs",
                     f"  said:     {' / '.join(case.say)}",
                     f"  expected: {expected}"
-                    + (f", mentioning {case.mention}" if case.mention else ""),
+                    + (f", mentioning {' or '.join(case.mention)}" if case.mention else ""),
                     f"  got:      {json.dumps(failed[0]['calls']) if failed[0]['calls'] else ''}"
                     f" {failed[0]['text']}".rstrip(),
                 ]
+                warned = sum("warned" in run for run in failed)
+                if warned:
+                    lines.append(f"  the chat warns about it in {warned} of these")
     return "\n".join(lines)
 
 

@@ -478,9 +478,9 @@ A case is one line with what the user types and what should happen:
 `expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share), `ask`,
 `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
 `say` can be a list too, for a conversation, and then only the last reply is scored.
-`mention` is a word the reply has to contain.
+`mention` is a word the reply has to contain, or a list of words of which one is enough.
 
-There are 42 cases to tune against and 14 in `evals/fresh.jsonl`, to be scored only once the
+There are 44 cases to tune against and 14 in `evals/fresh.jsonl`, to be scored only once the
 tuning is done. To add another set, put it in a file of
 its own:
 
@@ -523,6 +523,22 @@ fresh case was scored.
 
 Explanations of 8 changes, three each: 12 passed the check on the first try, 11 on the second,
 and 1 was replaced by the code's own text.
+
+Second run, after those changes and with 42 cases: 40 were right in every run, and all 24
+explanations passed on the first try. The three failures above were gone, but the new wording
+had a side effect. "S1 needs a 95% fill rate" had been refused in all three runs, and now set a
+95% fill for the whole order in all three. That is a wrong change, the worst kind. Three things
+were done about it:
+
+- The prompt says never to use another limit in place of the one asked for.
+- The code warns before the confirmation if the request names a supplier or item that no change
+  is about. That doesn't depend on the prompt. It would also have caught the dropped S9. In the
+  test, a wrong change still counts as one when the warning appears.
+- The confirmation says that a minimum fill is for all items together.
+
+The other failing case declined an item's minimum and asked about the rest, which is right, but
+it said "the item" and not the item's name. Either is now accepted. That is a second change to the
+test and not to the assistant. For a fill rate for one supplier, a question is now accepted too.
 
 ### The week being planned
 

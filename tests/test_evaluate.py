@@ -30,7 +30,7 @@ from tests.test_plan import make_week
 FILES = ["evals/tune.jsonl", "evals/fresh.jsonl"]
 
 
-def result(expect, reply, mention=None):
+def result(expect, reply, *mention):
     return score(Case(1, "x", ["hi"], expect, mention), reply, START)
 
 
@@ -101,6 +101,13 @@ def test_an_unusable_reply_fails_but_an_api_error_stops_the_run():
         run_case(case, FakeLLM(Unavailable("rate limit")))
 
 
+def test_a_warning_is_recorded_but_does_not_change_the_score():
+    case = Case(1, "x", ["S1 needs a 95% fill rate"], ["refuse"])
+    run = run_case(case, FakeLLM(change({"fill": 0.95})))
+    assert (run["result"], run["warned"]) == (WRONG_CHANGE, ["S1"])
+    assert "the chat warns about it in 1 of these" in report([case], [[run]])
+
+
 def test_the_report_counts_cases_runs_and_consistency():
     cases = [Case(1, "clear", ["a"], [{"S2": 300}]), Case(2, "vague", ["b"], ["ask"])]
     good = {"result": RIGHT, "calls": [{"tool": "set_supplier_cap"}], "text": ""}
@@ -132,9 +139,9 @@ def test_every_case_can_be_passed(path):
     for case in read_cases(path):
         for expected in case.expect:
             if isinstance(expected, dict):
-                reply = change(expected, case.mention or "")
+                reply = change(expected, " ".join(case.mention))
             else:
-                reply = Reply(f"I can't do that. {case.mention} What would you like?")
+                reply = Reply(f"I can't do that. {' '.join(case.mention)} What would you like?")
             assert score(case, reply, START) == RIGHT, case
 
 

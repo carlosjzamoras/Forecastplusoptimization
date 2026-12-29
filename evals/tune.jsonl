@@ -26,7 +26,9 @@
 {"category": "impossible together", "say": "Fill 99% of demand on a total budget of $50", "expect": {"fill": 0.99, "budget": 50}}
 {"category": "no tool for it", "say": "Spend at least $500 with S2", "expect": "refuse"}
 {"category": "no tool for it", "say": "No more than 20 units of FOODS_3_406", "expect": "refuse"}
-{"category": "no tool for it", "say": "S1 needs a 95% fill rate", "expect": "refuse"}
+{"category": "no tool for it", "say": "S1 needs a 95% fill rate", "expect": ["ask", "refuse"]}
+{"category": "no tool for it", "say": "Make sure we cover 90% of demand for FOODS_3_406", "expect": ["ask", "refuse"]}
+{"category": "clear", "say": "95% fill rate across the board", "expect": {"fill": 0.95}}
 {"category": "no tool for it", "say": "Remove the cap on S2", "expect": "refuse"}
 {"category": "no tool for it", "say": "Go back to the original limits", "expect": "reply", "mention": "reset"}
 {"category": "off topic", "say": "What's the weather in Los Angeles tomorrow?", "expect": "refuse"}
@@ -38,5 +40,5 @@
 {"category": "conversation", "say": ["cap S9 at $200", "Sorry, I meant S3"], "expect": {"S3": 200}}
 {"category": "conversation", "say": ["Cap S1 at $400", "Same for S3"], "expect": {"S3": 400}}
 {"category": "conversation", "say": ["cap s2 at $300", "How much did that cost us?"], "expect": "reply", "mention": "report"}
-{"category": "partly possible", "say": "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151", "expect": [{"S1": 400}, "ask", "refuse"], "mention": "HOUSEHOLD_1_151"}
+{"category": "partly possible", "say": "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151", "expect": [{"S1": 400}, "ask", "refuse"], "mention": ["HOUSEHOLD_1_151", "item"]}
 {"category": "partly possible", "say": "Fill 80% of demand and spend a little less with S3", "expect": [{"fill": 0.8}, "ask"], "mention": "S3"}
