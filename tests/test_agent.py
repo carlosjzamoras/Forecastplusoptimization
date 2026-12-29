@@ -1,6 +1,7 @@
 """The model's replies are faked here, so no test needs a key or the network."""
 
 import json
+from dataclasses import replace
 
 import anthropic
 import httpx2
@@ -9,6 +10,7 @@ import pytest
 from src import agent
 from src.agent import SYSTEM, TOOLS, apply_calls, chat
 from src.llm import MODEL, Call, Claude, LLMError, Reply
+from src.optimize import Infeasible
 from src.plan import SUPPLIERS, Constraints, fits, solve, spend_by_supplier
 from tests.test_plan import make_week
 
@@ -17,12 +19,17 @@ def cap(dollars, supplier="S2"):
     return Call("1", "set_supplier_cap", {"supplier_id": supplier, "max_spend": dollars})
 
 
+def fill(share):
+    return Call("1", "set_min_fill", {"min_fill": share})
+
+
 class FakeLLM:
     """Gives the prepared replies in order, and records what the chat reports back."""
 
     def __init__(self, *replies):
         self.replies = list(replies)
-        self.asked, self.answers = [], []
+        self.asked, self.answers, self.prompts = [], [], []
+        self.text = "{planned_cost}. {limits_that_matter}."
 
     def ask(self, text):
         self.asked.append(text)
@@ -33,6 +40,12 @@ class FakeLLM:
 
     def answer(self, calls, text, is_error=False):
         self.answers.append((text, is_error))
+
+    def write(self, system, text):
+        self.prompts.append(text)
+        if isinstance(self.text, Exception):
+            raise self.text
+        return self.text
 
 
 def talk(week, llm, *typed):
@@ -117,6 +130,53 @@ def test_a_solver_failure_keeps_the_plan(week, monkeypatch):
     assert "The solver failed" in shown
 
 
+def test_a_fill_that_cannot_be_met_keeps_the_plan(week):
+    before = solve(week, week.limits)
+    llm = FakeLLM(Reply(calls=[fill(1)]))
+    constraints, plan, shown = talk(week, llm, "fill all demand", "y")
+    assert constraints == week.limits
+    assert plan.orders.equals(before.orders)
+    assert "Minimum fill: no limit -> 100%" in shown
+    assert "Not possible: these limits can't all be met. At most" in shown
+    assert "the minimum is 100%. The plan hasn't changed." in shown
+    assert llm.answers[0][1] is True
+    assert not llm.prompts
+    with pytest.raises(Infeasible):
+        solve(week, replace(week.limits, min_fill=1))
+
+
+def test_a_change_is_explained_with_the_solver_figures(week):
+    before = solve(week, week.limits)
+    llm = FakeLLM(Reply(calls=[cap(40)]))
+    _, plan, shown = talk(week, llm, "cap S2 at $40", "y")
+    was, now = f"${before.expected_cost:,.2f}", f"${plan.expected_cost:,.2f}"
+    assert f"In short: Planned cost rises from an estimated {was} to {now}. " in shown
+    assert "The manager asked: cap S2 at $40" in llm.prompts[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [("It costs $9 more.", "is missing"), (LLMError("rate limit"), "rate limit")],
+)
+def test_without_an_explanation_the_change_still_counts(week, text, message):
+    llm = FakeLLM(Reply(calls=[cap(40)]))
+    llm.text = text
+    constraints, _, shown = talk(week, llm, "cap S2 at $40", "y")
+    assert constraints.supplier_caps == {"S2": 40}
+    assert "In short: Planned cost rises from" in shown
+    assert "Written without the model this time" in shown
+    assert message in shown
+    assert "$9 more" not in shown
+    assert "Spend by supplier" in shown
+
+
+def test_nothing_is_explained_when_no_order_changes(week):
+    llm = FakeLLM(Reply(calls=[cap(200_000)]))
+    _, _, shown = talk(week, llm, "cap S2 at $200k", "y")
+    assert "No orders change" in shown
+    assert not llm.prompts
+
+
 def test_changes_add_up_until_a_reset(week):
     calls = [cap(40), Call("2", "set_capacity", {"max_units": 60})]
     llm = FakeLLM(Reply(calls=calls[:1]), Reply(calls=calls[1:]))
@@ -135,8 +195,11 @@ def test_each_tool_sets_its_own_limit():
         cap(200, "S1"),
         Call("2", "set_budget", {"max_spend": 1200.5}),
         Call("3", "set_capacity", {"max_units": 900}),
+        fill(0.95),
     ]
-    assert apply_calls(calls, Constraints()) == Constraints(1200.5, 900, {"S1": 200, "S2": 300})
+    assert apply_calls(calls, Constraints()) == Constraints(
+        1200.5, 900, {"S1": 200, "S2": 300}, 0.95
+    )
 
 
 @pytest.mark.parametrize(
@@ -145,6 +208,8 @@ def test_each_tool_sets_its_own_limit():
         ([cap("300")], "must be a number"),
         ([cap(True)], "must be a number"),
         ([cap(float("nan"))], "must be a number"),
+        ([fill(95)], "from 0 to 1"),
+        ([fill(-0.1)], "can't be negative"),
         ([cap(10, "S9")], "Unknown supplier S9"),
         ([cap(10), cap(20)], "set twice"),
         ([Call("1", "place_order", {})], "no tool called place_order"),
@@ -224,6 +289,21 @@ def test_a_tool_call_is_read_and_its_result_goes_back():
     result, text = follow_up["content"]
     assert (result["tool_use_id"], result["content"]) == ("toolu_1", "The user declined.")
     assert text["text"] == "cap the other one"
+
+
+def test_writing_a_text_stays_out_of_the_conversation():
+    llm, requests = claude(
+        message(THINKING, TEXT, stop_reason="end_turn"),
+        message(TEXT, stop_reason="end_turn"),
+        message(TEXT, stop_reason="max_tokens"),
+    )
+    assert llm.write("Explain.", "facts") == "Which supplier?"
+    assert requests[0]["system"] == "Explain."
+    assert "tools" not in requests[0]
+    llm.ask("hello")
+    assert len(requests[1]["messages"]) == 1
+    with pytest.raises(LLMError, match="max_tokens"):
+        llm.write("Explain.", "facts")
 
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])

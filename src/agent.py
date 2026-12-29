@@ -3,9 +3,9 @@
     export ANTHROPIC_API_KEY=...
     python -m src.agent
 
-The LLM only turns a sentence into a tool call, or asks a question. The code here checks
-the values and asks for confirmation, HiGHS chooses the orders, and src.plan computes
-every number that is shown.
+The LLM turns a sentence into a tool call, or asks a question. The code here checks the
+values and asks for confirmation, HiGHS chooses the orders, and src.plan computes the
+difference. Then the LLM explains it, and src.explain checks and fills in every figure.
 """
 
 import argparse
@@ -13,12 +13,16 @@ import math
 import os
 from dataclasses import replace
 
+from src.explain import build_facts, explain, plain_text
 from src.llm import MODEL, Claude, LLMError
+from src.optimize import Infeasible
 from src.plan import (
     SUPPLIERS,
     add_week_options,
     change_report,
+    percent,
     plan_report,
+    planned_fill,
     read_week,
     solve,
     spend_by_supplier,
@@ -27,19 +31,22 @@ from src.plan import (
 SYSTEM = f"""You turn requests about a store's weekly order into tool calls.
 
 A solver chooses the order. The tools change the limits it has to respect. The suppliers \
-are {", ".join(SUPPLIERS)}. Every limit is a maximum for one weekly order.
+are {", ".join(SUPPLIERS)}. The limits are for one weekly order. All are maximums, except \
+the minimum fill, which is the smallest share of expected demand to cover, over all items \
+together.
 
 - Call a tool only when the request gives both the limit to change and its amount. Copy \
-the amount exactly as the user gave it, so $2k is 2000. Never guess, round or work out a value.
+the amount exactly as the user gave it, so $2k is 2000, and 95% is 0.95 for the minimum fill. Never guess, round or work out a value.
 - If something is missing or unclear, or the amount is relative, such as "10% less", ask \
 one short question instead of calling a tool.
 - If one request changes several limits, call one tool for each in the same reply.
 - Pass on zero, negative and very large amounts as they are. The code checks them.
 - If the supplier doesn't exist, or no tool can do what is asked, say so and say what \
-you can change. You can't set a minimum, limit a single item, choose an order yourself or \
+you can change. You can't set a minimum spend, set the fill of one supplier or item, limit a single item, choose an order yourself or \
 remove a limit. Typing "reset" brings back the original limits.
 - The user confirms each change after your reply, so never say that a change was made. \
-Don't predict what it will do to the orders or the cost."""
+Don't predict what it will do to the orders or the cost. The results are shown to the user \
+but not to you, so if they ask about them, say that the report has them."""
 
 
 def _tool(name, description, **properties):
@@ -71,6 +78,12 @@ TOOLS = [
         "set_capacity",
         "Limit how many units this week's order has in total, all suppliers together.",
         max_units={"type": "integer", "description": "Units"},
+    ),
+    _tool(
+        "set_min_fill",
+        "Require this week's order to cover at least a share of expected demand, over all "
+        "items together. Also called a service level or fill rate.",
+        min_fill={"type": "number", "description": "Share from 0 to 1, so 95% is 0.95"},
     ),
 ]
 ARGUMENTS = {tool["name"]: set(tool["input_schema"]["properties"]) for tool in TOOLS}
@@ -109,6 +122,11 @@ def apply_calls(calls, constraints):
         elif call.name == "set_budget":
             budget = _amount(arguments["max_spend"], "The budget")
             constraints = replace(constraints, budget=budget)
+        elif call.name == "set_min_fill":
+            fill = _amount(arguments["min_fill"], "The minimum fill")
+            if fill > 1:
+                raise ValueError(f"The minimum fill must be from 0 to 1 (100%), got {fill:,}")
+            constraints = replace(constraints, min_fill=fill)
         else:
             capacity = _amount(arguments["max_units"], "The capacity")
             constraints = replace(constraints, capacity=capacity)
@@ -133,7 +151,30 @@ def describe_change(week, orders, old, new):
         before = old.supplier_caps.get(name)
         if cap != before:
             lines.append(line(f"Spend with {name}", before, cap, spend[name], money))
+    if new.min_fill != old.min_fill:
+        now = planned_fill(week, orders)
+        before = "no limit" if old.min_fill is None else percent(old.min_fill)
+        lines.append(
+            f"  Minimum fill: {before} -> {percent(new.min_fill)} "
+            f"(the current plan fills an estimated {now:.1%})"
+        )
     return "\n".join(lines)
+
+
+def show_explanation(week, llm, request, before, after, old, new, show):
+    """Explain the change below the report, without the LLM if its text can't be used."""
+    if (after.orders == before.orders).all():
+        return  # the report has already said so
+    try:
+        facts = build_facts(week, before, after, old, new)
+    except RuntimeError as error:
+        show(f"\nNo explanation this time: {error}. The report above is complete.")
+        return
+    try:
+        show("\nIn short: " + explain(llm, request, facts, week.stock.index))
+    except (LLMError, ValueError) as error:
+        show(f"\nIn short: {plain_text(facts)}")
+        show(f"(Written without the model this time: {error}.)")
 
 
 def chat(week, llm, read=input, show=print):
@@ -192,14 +233,21 @@ def chat(week, llm, read=input, show=print):
             show("Nothing changed.")
             continue
 
+        if wanted.min_fill is not None:
+            show("Solving. With a minimum fill, this can take a minute or two.")
         try:
             after = solve(week, wanted, plan.orders)
+        except Infeasible as error:
+            llm.answer(reply.calls, f"Not possible, nothing changed: {error}", is_error=True)
+            show(f"Not possible: {error}. The plan hasn't changed.")
+            continue
         except (ValueError, RuntimeError) as error:
             llm.answer(reply.calls, f"The solver failed: {error}", is_error=True)
             show(f"The solver failed: {error}. The plan hasn't changed.")
             continue
         llm.answer(reply.calls, "The user confirmed, and the new limits are in place.")
         show("\n" + change_report(week, plan, after, wanted))
+        show_explanation(week, llm, text, plan, after, constraints, wanted, show)
         constraints, plan = wanted, after
     return constraints, plan
 

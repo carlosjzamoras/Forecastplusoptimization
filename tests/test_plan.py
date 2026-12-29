@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.optimize import expected_costs, optimize_orders
+from src.optimize import Infeasible, expected_costs, optimize_orders
 from src.plan import (
     SUPPLIERS,
     Constraints,
@@ -13,6 +13,9 @@ from src.plan import (
     change_report,
     fits,
     load_week,
+    most_fill,
+    plan_report,
+    planned_fill,
     solve,
     spend_by_supplier,
 )
@@ -76,6 +79,40 @@ def test_current_orders_are_kept_only_if_they_are_allowed_and_as_cheap():
     tighter = replace(week.limits, budget=week.limits.budget / 2)
     assert not fits(week, best.orders, tighter)
     assert fits(week, solve(week, tighter, best.orders).orders, tighter)
+
+
+def test_a_minimum_fill_is_met_at_a_higher_cost():
+    week = make_week()
+    before = solve(week, week.limits)
+    now, most = planned_fill(week, before.orders), most_fill(week, week.limits)
+    assert now < most < 1
+    limits = replace(week.limits, min_fill=(now + most) / 2)
+    after = solve(week, limits, before.orders)
+    assert fits(week, after.orders, limits)
+    assert after.expected_cost > before.expected_cost
+    assert 0 <= after.gap <= 0.005
+    assert "required" in plan_report(week, limits, after)
+
+
+def test_a_minimum_fill_already_met_changes_nothing():
+    week = make_week()
+    before = solve(week, week.limits)
+    limits = replace(week.limits, min_fill=planned_fill(week, before.orders) - 0.01)
+    assert solve(week, limits, before.orders).orders.equals(before.orders)
+
+
+def test_an_impossible_fill_names_the_highest_possible_one():
+    week = make_week()
+    with pytest.raises(Infeasible, match="At most .* the minimum is 99.9%") as error:
+        solve(week, replace(week.limits, min_fill=0.999))
+    most = float(str(error.value).split("At most ")[1].split("%")[0]) / 100
+    assert most == pytest.approx(most_fill(week, week.limits), abs=0.001)
+    assert most <= most_fill(week, week.limits)
+    # A tighter cap can also make an earlier minimum impossible. The message names it,
+    # because it may have been set several requests ago.
+    solve(week, Constraints(min_fill=0.999))
+    with pytest.raises(Infeasible, match="filled with the S1 cap at \\$0.00, and the minimum"):
+        solve(week, Constraints(supplier_caps={"S1": 0}, min_fill=0.999))
 
 
 def test_bad_supplier_caps_are_an_error():

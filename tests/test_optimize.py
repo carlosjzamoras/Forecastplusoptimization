@@ -7,9 +7,12 @@ import pytest
 from src.optimize import (
     CURVE,
     LINES,
+    Infeasible,
     demand_scenarios,
     expected_costs,
+    filled_share,
     item_costs,
+    limit_values,
     optimize_orders,
     target_probability,
 )
@@ -183,6 +186,40 @@ def test_expected_costs_by_hand():
     one = pd.Series({"a": 1})
     # With 2 units, half the time 2 are left at 1.50 and half the time 2 are short at 4.
     assert expected_costs(one, one, costs, demand) == pytest.approx((4.0, 1.5))
+
+
+def test_the_solver_enforces_a_minimum_fill():
+    stock, costs, demand = problem(0, 10)
+    free = filled_share(optimize_orders(stock, costs, demand).orders, stock, demand)
+    wanted = (1 + free) / 2
+    orders = optimize_orders(stock, costs, demand, min_fill=wanted).orders
+    assert filled_share(orders, stock, demand) >= wanted - 1e-9
+    with pytest.raises(Infeasible):
+        optimize_orders(stock, costs, demand, budget=0, min_fill=1)
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        optimize_orders(stock, costs, demand, min_fill=95)
+
+
+def test_filled_share_by_hand():
+    demand = pd.DataFrame([[0.0, 4.0], [2.0, 2.0]], index=["a", "b"])
+    one = pd.Series({"a": 1, "b": 1})
+    # Expected demand is 2 + 2. With 2 units each, only item a is short, by 2 half the time.
+    assert filled_share(one, one, demand) == pytest.approx(3 / 4)
+    assert filled_share(one, one, demand * 0) == 1
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_limit_values_match_what_loosening_a_limit_saves(seed):
+    stock, costs, demand = problem(seed, 100)
+    free = optimize_orders(stock, costs, demand).orders
+    budget = 0.7 * (free * costs["unit_cost"]).sum()
+    values = limit_values(stock, costs, demand, budget=budget, capacity=10 * free.sum())
+    tight, loose = (
+        optimize_orders(stock, costs, demand, budget=dollars).expected_cost
+        for dollars in (budget, budget + 20)
+    )
+    assert values["budget"] == pytest.approx((tight - loose) / 20, rel=0.1)
+    assert values["capacity"] == 0
 
 
 def test_bad_inputs_are_an_error():

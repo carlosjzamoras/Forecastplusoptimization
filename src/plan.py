@@ -2,12 +2,14 @@
 
     python -m src.plan
     python -m src.plan --cap S2=300 --budget 1200
+    python -m src.plan --min-fill 0.9
 
 Everything goes through one function: solve(week, constraints) returns the orders,
 the planned cost and the status. No LLM is involved. src.agent adds one on top.
 """
 
 import argparse
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -19,9 +21,11 @@ from src.features import price_features
 from src.optimize import (
     COST_SHARE,
     HOLD_RATE,
+    Infeasible,
     Solution,
     demand_scenarios,
     expected_costs,
+    filled_share,
     item_costs,
     optimize_orders,
 )
@@ -33,6 +37,10 @@ SUPPLIERS = ("S1", "S2", "S3")
 # Budget and capacity before any change, as a share of an average week of sales.
 LIMIT_SHARE = 0.8
 
+# When a minimum fill changes the plan, stop this close to the lowest cost, or $2.50 on $500.
+# Finding the exact lowest cost can then take minutes. Otherwise it takes a second or two.
+FILL_GAP = 0.005
+
 
 @dataclass(frozen=True)
 class Constraints:
@@ -41,6 +49,7 @@ class Constraints:
     budget: float | None = None  # dollars, all suppliers together
     capacity: float | None = None  # units, all suppliers together
     supplier_caps: Mapping[str, float] = field(default_factory=dict)  # dollars
+    min_fill: float | None = None  # smallest share of expected demand to cover, 0 to 1
 
     def with_cap(self, supplier, dollars):
         return replace(self, supplier_caps={**self.supplier_caps, supplier: dollars})
@@ -103,11 +112,59 @@ def spend_by_supplier(week, orders):
     return (orders * week.costs["unit_cost"]).groupby(week.supplier).sum()
 
 
+def planned_fill(week, orders):
+    """Return the share of expected demand covered, over all items together."""
+    return filled_share(orders, week.stock, week.demand)
+
+
+def limit_arguments(week, constraints):
+    """Return the limits as src.optimize takes them."""
+    return {
+        "budget": constraints.budget,
+        "capacity": constraints.capacity,
+        "supplier": week.supplier,
+        "supplier_caps": constraints.supplier_caps,
+        "min_fill": constraints.min_fill,
+    }
+
+
+def money(amount):
+    return f"${amount:,.2f}"
+
+
+def limit_names(constraints):
+    """Return each limit that is set: what to call it, its value and what loosens it."""
+    names = {}
+    if constraints.budget is not None:
+        value = money(constraints.budget)
+        names["budget"] = ("the total budget", value, "an extra dollar of budget")
+    if constraints.capacity is not None:
+        value = f"{constraints.capacity:,.0f} units"
+        names["capacity"] = ("the unit limit", value, "an extra unit of capacity")
+    for supplier, cap in constraints.supplier_caps.items():
+        names[supplier] = (f"the {supplier} cap", money(cap), f"an extra dollar for {supplier}")
+    if constraints.min_fill is not None:
+        names["min_fill"] = (
+            "the minimum fill",
+            percent(constraints.min_fill),
+            "a minimum fill one percentage point lower",
+        )
+    return names
+
+
+def join_names(names):
+    """Return the names as one phrase, such as "a, b and c"."""
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 def fits(week, orders, constraints):
     """Return whether the orders stay within every limit."""
     spend = spend_by_supplier(week, orders)
     used = [(spend.sum(), constraints.budget), (orders.sum(), constraints.capacity)]
     used += [(spend[name], cap) for name, cap in constraints.supplier_caps.items()]
+    wanted = constraints.min_fill
+    if wanted is not None and planned_fill(week, orders) < wanted - 1e-9:
+        return False
     return all(limit is None or amount <= limit + 1e-6 for amount, limit in used)
 
 
@@ -115,22 +172,52 @@ def solve(week, constraints, current=None):
     """Return the cheapest orders within the limits, with their cost and status.
 
     Several orders can be equally cheap. Pass the `current` orders to keep them when
-    nothing better exists, so that orders only change for a reason.
+    nothing better exists, so that orders only change for a reason. Raises Infeasible,
+    with the highest fill that is possible, if the minimum fill can't be met.
     """
-    solution = optimize_orders(
-        week.stock,
-        week.costs,
-        week.demand,
-        constraints.budget,
-        constraints.capacity,
-        week.supplier,
-        constraints.supplier_caps,
-    )
+    # A minimum fill makes the problem much slower to solve, so first see if it matters.
+    solution = _cheapest(week, replace(constraints, min_fill=None))
+    wanted = constraints.min_fill
+    if wanted is not None:
+        if not 0 <= wanted <= 1:
+            raise ValueError(f"min_fill must be between 0 and 1, got {wanted}")
+        if not fits(week, solution.orders, constraints):
+            most = most_fill(week, constraints)
+            if most < wanted - 1e-9:
+                others = limit_names(replace(constraints, min_fill=None)).values()
+                within = " with " if others else ""
+                within += join_names([f"{name} at {value}" for name, value, _ in others])
+                # Rounded down, so that the figure shown can itself be met.
+                raise Infeasible(
+                    f"these limits can't all be met. At most {math.floor(most * 1000) / 10:.1f}% "
+                    f"of expected demand can be filled{within}, and the minimum is "
+                    f"{percent(wanted)}"
+                )
+            solution = _cheapest(week, constraints, FILL_GAP)
     if current is not None and fits(week, current, constraints):
         cost = sum(expected_costs(current, week.stock, week.costs, week.demand))
         if cost <= solution.expected_cost + 1e-6:
             return Solution(current, cost, solution.status)
     return solution
+
+
+def _cheapest(week, constraints, gap=0.0):
+    return optimize_orders(
+        week.stock, week.costs, week.demand, **limit_arguments(week, constraints), gap=gap
+    )
+
+
+def most_fill(week, constraints):
+    """Return the highest fill that the limits other than the minimum fill allow."""
+    # With these costs, the cheapest orders are the ones with the fewest units short.
+    costs = week.costs.assign(short_cost=1.0, hold_cost=0.0)
+    limits = limit_arguments(week, replace(constraints, min_fill=None))
+    return planned_fill(week, optimize_orders(week.stock, costs, week.demand, **limits).orders)
+
+
+def percent(share):
+    """Return a share as a percentage, with all the digits it was given."""
+    return f"{share * 100:.10g}%"
 
 
 def _use(amount, limit, money=True):
@@ -141,13 +228,20 @@ def _use(amount, limit, money=True):
 def plan_report(week, constraints, solution):
     """Return the printed plan: planned cost, and how much of each limit is used."""
     spend = spend_by_supplier(week, solution.orders)
+    cost = f"Planned cost: ${solution.expected_cost:,.2f} (an estimate)"
+    if solution.gap > 5e-5:
+        cost += f". The lowest possible is at most {solution.gap:.2%} lower"
     lines = [
-        f"Planned cost: ${solution.expected_cost:,.2f} (an estimate)",
+        cost,
         f"Total spend: {_use(spend.sum(), constraints.budget)}",
         f"Total units: {_use(solution.orders.sum(), constraints.capacity, money=False)}",
     ]
     for name, amount in spend.items():
         lines.append(f"Spend with {name}: {_use(amount, constraints.supplier_caps.get(name))}")
+    fill = f"Demand filled: {planned_fill(week, solution.orders):.1%} (an estimate)"
+    if constraints.min_fill is not None:
+        fill += f", at least {percent(constraints.min_fill)} required"
+    lines.append(fill)
     return "\n".join(lines)
 
 
@@ -178,7 +272,8 @@ def change_report(week, before, after, constraints, n=10):
         title += f". The {n} largest changes in units:"
     else:
         title += ":"
-    cost = after.expected_cost - before.expected_cost
+    # Rounded first, so that the change always matches the two figures shown.
+    cost = round(after.expected_cost, 2) - round(before.expected_cost, 2)
     return "\n".join(
         [
             plan_report(week, constraints, after),
@@ -237,6 +332,12 @@ def main():
         metavar="S2=300",
         help="most dollars to spend with one supplier, can be repeated",
     )
+    parser.add_argument(
+        "--min-fill",
+        type=float,
+        metavar="0.9",
+        help="smallest share of expected demand to cover, from 0 to 1",
+    )
     args = parser.parse_args()
     week = read_week(parser, args)
     before = solve(week, week.limits)
@@ -248,6 +349,8 @@ def main():
         constraints = replace(constraints, budget=args.budget)
     if args.capacity is not None:
         constraints = replace(constraints, capacity=args.capacity)
+    if args.min_fill is not None:
+        constraints = replace(constraints, min_fill=args.min_fill)
     for supplier, dollars in args.cap:
         constraints = constraints.with_cap(supplier, dollars)
     if constraints == week.limits:
