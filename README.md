@@ -659,8 +659,9 @@ final scores below, because their results have been read since. The nine request
 project's owner now expect the action itself, because the assistant can do them.
 
 The new held-out set is `evals/author.jsonl`: 24 cases by the author of the prompt, written after the
-prompt was frozen and with their expected results set before any run. Whoever writes the prompt also knows what
-it handles, so requests from someone else are a better test. Another set goes in a file of its own:
+prompt was frozen and with their expected results set before any run. This time
+the whole held-out set is the author's. Whoever writes the prompt also knows what it handles, so its
+score is weaker evidence than the earlier ones, which included requests from the project's owner. Another set goes in a file of its own:
 
 ```
 python -m src.evaluate --cases evals/mine.jsonl
