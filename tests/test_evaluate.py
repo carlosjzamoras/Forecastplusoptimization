@@ -30,7 +30,7 @@ from tests.test_agent import FakeLLM
 from tests.test_plan import make_week
 
 CASES = "evals/tune.jsonl"
-FILES = [CASES]
+FILES = [CASES, "evals/author.jsonl"]
 
 
 def result(expect, reply, *mention):

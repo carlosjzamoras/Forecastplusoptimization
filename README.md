@@ -656,8 +656,11 @@ is a word or phrase it can't contain, such as "report has" when the report doesn
 
 There are 162 cases to tune against. They include the four sets that were held out for the
 final scores below, because their results have been read since. The nine requests from the
-project's owner now expect the action itself, because the assistant can do them. A new held-out
-set goes in a file of its own:
+project's owner now expect the action itself, because the assistant can do them.
+
+The new held-out set is `evals/author.jsonl`: 24 cases by the author of the prompt, written after the
+prompt was frozen and with their expected results set before any run. Whoever writes the prompt also knows what
+it handles, so requests from someone else are a better test. Another set goes in a file of its own:
 
 ```
 python -m src.evaluate --cases evals/mine.jsonl
@@ -771,9 +774,14 @@ cost $0.27. All 36 cases for the new requests were right in every run. What fail
 | "Return the quantity to order from each supplier at the optimum" | It showed the three suppliers one by one (1 of 3) | The expected result: that is accepted too |
 | "Raise the minimum spend with S1 by 10%" | It said "I can't work out the new figure" and asked for the amount (1 of 3) | The check, which rejected the words "work out the new" |
 
-The last two were good replies, so those are changes to the test and not to the assistant. These changes
-haven't been measured yet: the second run reached the rate limit after 424 of 486 runs, and at the
-time that meant losing all of them.
+The last two were good replies, so those are changes to the test and not to the assistant.
+
+Second full run, after those changes: 161 of 162 were right in every run (99%, and the true rate
+could be 97% to 100%), with no wrong changes in 486 runs. These are the cases that the prompt was tuned on.
+The one miss, in 1 of 3 runs, set the minimum for "S1 has a $500 minimum. Show me the quantity from
+each supplier after that" and didn't show the quantities. It was left as it is, and the prompt was frozen
+after this run. An earlier try reached the rate limit after 424 runs, which were lost, because runs
+were only saved at the end then. With the prompt cache, the full run cost $0.07 instead of $0.27.
 
 Explanations of 14 changes, three each, now with price changes and a stock target: 37 passed the check on
 the first try, 4 on the second, and 1 was replaced by the code's own text. Three of the six rejected
