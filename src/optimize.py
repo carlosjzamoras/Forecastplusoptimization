@@ -67,15 +67,23 @@ def target_probability(costs):
 def demand_scenarios(forecasts, n=N_SCENARIOS, shape=CURVE):
     """Turn q50, q80, q95 and tail into n equally likely demands per item, ascending.
 
-    Demand is read off a curve through the quantiles, at the middle of n equal slices
-    of probability. Three parts are assumed:
+    They are read off the curve of demand_at, at the middle of n equal slices of probability.
+    With the default n, the largest scenario is exactly `tail`.
+    """
+    return demand_at(forecasts, (np.arange(n) + 0.5) / n, shape)
+
+
+def demand_at(forecasts, probabilities, shape=CURVE):
+    """Return the demand that each item stays at or below with each probability.
+
+    Demand is read off a curve through the quantiles. Three parts are assumed:
 
     - Between quantiles, the square root of demand follows a normal distribution. Demand
       is then bunched low with a long upper end, as sales counts usually are.
     - Below the median, the spread of the square root mirrors the one above it, but
       not below zero.
     - Above q95, demand is spread evenly around `tail`, the average demand in weeks that
-      go above q95. With the default n, the largest scenario is exactly `tail`.
+      go above q95.
 
     LINES uses straight lines between the quantiles, and mirrors demand itself.
     Demands are rounded, because sales come in whole units.
@@ -85,16 +93,16 @@ def demand_scenarios(forecasts, n=N_SCENARIOS, shape=CURVE):
     )
     if not ((0 <= q50) & (q50 <= q80) & (q80 <= q95) & (q95 <= tail)).all():
         raise ValueError("Forecasts must be sorted, not negative and not missing")
-    middles = (np.arange(n) + 0.5) / n
+    probabilities = np.asarray(probabilities, dtype=float)
     if shape == CURVE:
-        demand = _curve(q50, q80, q95, middles)
+        demand = _curve(q50, q80, q95, probabilities)
     elif shape == LINES:
-        demand = _lines(q50, q80, q95, middles)
+        demand = _lines(q50, q80, q95, probabilities)
     else:
         raise ValueError(f"Unknown shape: {shape}")
     # The share of the way from 0.95 to 1. Halfway is the average, which is the tail.
-    above = middles > 0.95
-    share = (middles[above] - 0.95) / 0.05
+    above = probabilities > 0.95
+    share = (probabilities[above] - 0.95) / 0.05
     demand[:, above] = q95[:, None] + 2 * (tail - q95)[:, None] * share
     return pd.DataFrame(np.floor(demand + 0.5), index=forecasts.index)
 
@@ -130,6 +138,16 @@ def expected_costs(orders, stock, costs, demand):
     )
 
 
+def planned_cost(orders, stock, costs, demand):
+    """Return what the solver minimizes: expected shortage and holding cost.
+
+    `costs` can also have a `loss_cost`, what is lost on each unit bought for more than it sells
+    for. It is charged on every unit ordered, because sooner or later each is sold at that loss.
+    """
+    loss = float((costs["loss_cost"] * orders).sum()) if "loss_cost" in costs else 0.0
+    return sum(expected_costs(orders, stock, costs, demand)) + loss
+
+
 def filled_share(orders, stock, demand):
     """Return the share of expected demand that the stock and the orders cover."""
     total = demand.mean(axis=1).sum()
@@ -148,6 +166,7 @@ def optimize_orders(
     min_fill=None,
     min_spend=None,
     min_units=None,
+    floor=None,
     gap=0.0,
 ):
     """Return the orders with the lowest expected cost within the limits.
@@ -158,9 +177,10 @@ def optimize_orders(
     a supplier to the most dollars to spend with it. `min_fill` is the smallest share of
     expected demand to cover, over all items together. `min_spend` and `min_units` map a
     supplier to the smallest order to place with it, in dollars or units. It must be met
-    even if that means ordering more than anyone will buy. Only the minimums can make the
-    problem infeasible, because ordering nothing meets every other limit. HiGHS may stop
-    once a better plan could be at most `gap` cheaper, as a share of the cost.
+    even if that means ordering more than anyone will buy. `floor` is the fewest units to order
+    of each item. Only the minimums and the floor can make the problem infeasible, because
+    ordering nothing meets every other limit. HiGHS may stop once a better plan could be at
+    most `gap` cheaper, as a share of the cost.
     """
     h, order, _ = _model(
         stock,
@@ -173,13 +193,14 @@ def optimize_orders(
         min_fill,
         min_spend,
         min_units,
+        floor=floor,
     )
     # HiGHS would stop at 0.01% by default.
     h.setOptionValue("mip_rel_gap", float(gap))
     status = _minimize(h)
     values = np.array(h.getSolution().col_value)[[x.index for x in order]]
     orders = pd.Series(values.round().astype(int), index=stock.index, name="order")
-    cost = sum(expected_costs(orders, stock, costs, demand))
+    cost = planned_cost(orders, stock, costs, demand)
     return Solution(orders, cost, status, h.getInfo().mip_gap if gap else 0.0)
 
 
@@ -194,6 +215,7 @@ def closest_orders(
     min_fill=None,
     min_spend=None,
     min_units=None,
+    floor=None,
     gap=0.0,
 ):
     """Return orders that meet every minimum and go over the other limits as little as possible.
@@ -201,7 +223,7 @@ def closest_orders(
     What is minimized is the overrun of each limit as a share of that limit, added up, so
     that dollars and units can be compared. Expected cost plays no part.
     """
-    free = costs.assign(short_cost=0.0, hold_cost=0.0)
+    free = costs.assign(short_cost=0.0, hold_cost=0.0, loss_cost=0.0)
     h, order, _ = _model(
         stock,
         free,
@@ -213,6 +235,7 @@ def closest_orders(
         min_fill,
         min_spend,
         min_units,
+        floor=floor,
         elastic=True,
     )
     h.setOptionValue("mip_rel_gap", float(gap))
@@ -232,15 +255,17 @@ def limit_values(
     min_fill=None,
     min_spend=None,
     min_units=None,
+    floor=None,
 ):
     """Return how much expected cost falls when each limit is loosened a little.
 
     These are the shadow prices, and zero means the limit isn't holding the plan back.
     They are per dollar of budget, supplier cap or minimum spend, per unit of capacity or
-    minimum units, and per percentage point of `min_fill`. Whole-unit problems have no shadow
+    minimum units, per percentage point of `min_fill`, and for "floor" per unit that the floor of
+    every item is lower. Whole-unit problems have no shadow
     prices, so they come from the same model with fractions of a unit allowed, and are approximate.
     """
-    h, _, rows = _model(
+    h, order, rows = _model(
         stock,
         costs,
         demand,
@@ -251,6 +276,7 @@ def limit_values(
         min_fill,
         min_spend,
         min_units,
+        floor=floor,
         whole=False,
     )
     _minimize(h)
@@ -263,6 +289,14 @@ def limit_values(
     if "min_fill" in values:
         # One point less allows this many more units short, summed over the scenarios.
         values["min_fill"] *= 0.01 * float(demand.to_numpy().sum())
+    if floor is not None:
+        # A floor is a bound on the order itself, so its value is that variable's dual.
+        reduced = h.getSolution().col_dual
+        values["floor"] = sum(
+            max(0.0, reduced[units.index])
+            for units, least in zip(order, floor, strict=True)
+            if least > 0
+        )
     return values
 
 
@@ -277,6 +311,7 @@ def _model(
     min_fill,
     min_spend,
     min_units,
+    floor=None,
     whole=True,
     elastic=False,
 ):
@@ -285,6 +320,11 @@ def _model(
     With `elastic`, the caps can be exceeded, and the objective counts by how much.
     """
     supplier_caps, min_spend, min_units = supplier_caps or {}, min_spend or {}, min_units or {}
+    if floor is None:
+        floor = pd.Series(0, index=stock.index)
+    if not floor.index.equals(stock.index) or not (floor >= 0).all():
+        raise ValueError("floor must list the same items as stock, each zero or more")
+    loss = costs["loss_cost"] if "loss_cost" in costs else pd.Series(0.0, index=costs.index)
     if not stock.index.equals(costs.index) or not stock.index.equals(demand.index):
         raise ValueError("stock, costs and demand must list the same items")
     if any(table.isna().any(axis=None) for table in (stock, costs, demand)):
@@ -312,13 +352,15 @@ def _model(
     order, shortages = [], []
     chance = 1 / demand.shape[1]
     sources = [None] * len(stock) if supplier is None else supplier
-    for on_hand, unit_cost, short_cost, hold_cost, scenarios, source in zip(
+    for on_hand, unit_cost, short_cost, hold_cost, loss_cost, scenarios, source, least in zip(
         stock,
         costs["unit_cost"],
         costs["short_cost"],
         costs["hold_cost"],
+        loss,
         demand.to_numpy(),
         sources,
+        floor,
         strict=True,
     ):
         # Ordering above the highest scenario only adds holding cost, unless it is what
@@ -328,8 +370,10 @@ def _model(
             scenarios.max() - on_hand,
             math.ceil(min_spend.get(source, 0) / unit_cost),
             math.ceil(min_units.get(source, 0)),
+            least,
         )
-        units = h.addIntegral(lb=0, ub=most) if whole else h.addVariable(lb=0, ub=most)
+        add = h.addIntegral if whole else h.addVariable
+        units = add(lb=float(least), ub=float(most), obj=float(loss_cost))
         order.append(units)
         for wanted in scenarios:
             short = h.addVariable(lb=0, obj=chance * short_cost)

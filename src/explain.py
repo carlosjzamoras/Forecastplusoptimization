@@ -10,7 +10,9 @@ import re
 
 from src.optimize import expected_costs, limit_values
 from src.plan import (
+    UNIT_COST,
     change_text,
+    expected_profit,
     join_names,
     kept_cost,
     limit_arguments,
@@ -21,7 +23,8 @@ from src.plan import (
     overruns,
     planned_fill,
     spend_by_supplier,
-    with_forecast,
+    what_is_new,
+    with_changes,
 )
 
 N_ITEMS = 3  # the largest order changes that are listed
@@ -30,6 +33,9 @@ TRIES = 2
 
 # An explanation that leaves these out doesn't explain the plan.
 REQUIRED = ("planned_cost", "limits_that_matter")
+
+# Facts with these names are added to the text that is written without the LLM.
+EXTRA = ("over_", "overstock_", "expected_profit")
 
 # The only words of its own that the LLM may use.
 WORDS = "because as while so and but since whereas although though".split()
@@ -53,7 +59,9 @@ order costs to buy, which is spend. Don't mix them up.
 which limits hold the plan back. Use because, as, so and since only for a reason that the \
 facts show, and otherwise while, and or but.
 - If there are facts whose names start with over_ or overstock_, use them before any others, \
-because the manager has to know about them."""
+because the manager has to know about them.
+- If there is a fact called expected_profit, a price changed. Use it right after the planned cost, \
+because planned cost can fall when a price gets worse."""
 
 
 def _move(subject, before, after, text, digits=2, unit="", guess="", plural=False):
@@ -81,26 +89,41 @@ def build_facts(week, before, after, old, new):
         exceeded = [f"{name} of {limit} by {much}" for name, limit, much in overruns(new, new.over)]
         facts["over_the_limits"] = f"the order goes over {join_names(exceeded)}"
     for supplier in sorted({*new.min_spend, *new.min_units}):
-        _, _, units, dollars = minimum_effect(with_forecast(week, new), after, supplier)
+        _, _, units, dollars = minimum_effect(with_changes(week, new), after, supplier)
         if units > 0:
             added = f"{units:,.0f} units of overstock worth {money(dollars)}"
             facts[f"overstock_{supplier}"] = f"the {supplier} minimum adds {added}"
 
     guess = "an estimated "
     if new.min_spend or new.min_units:
-        added = money(minimums_cost(with_forecast(week, new), after))
+        added = money(minimums_cost(with_changes(week, new), after))
         facts["cost_of_the_minimums"] = f"the supplier minimums add {guess}{added} to planned cost"
     for item in [*new.forecast_changes, *(set(old.forecast_changes) - set(new.forecast_changes))]:
         change = new.forecast_changes.get(item)
         if change != old.forecast_changes.get(item):
             now_is = "back to the model's" if change is None else f"now {change_text(change)}"
             facts[f"forecast_{item}"] = f"the forecast for {item} is {now_is}"
-    if any(name.startswith("forecast_") for name in facts):
+    weeks = with_changes(week, old), with_changes(week, new)
+    for item, which in sorted({*old.price_changes, *new.price_changes}):
+        column, name = "price", "selling price"
+        if which == UNIT_COST:
+            column, name = "unit_cost", "unit cost"
+        prices = [then.costs.loc[item, column] for then in weeks]
+        if prices[0] != prices[1]:
+            facts[f"{which}_{item}"] = _move(f"the {name} of {item}", *prices, money)
+    if new.price_changes != old.price_changes:
+        profit = [
+            expected_profit(then, plan.orders)
+            for then, plan in zip(weeks, (before, after), strict=True)
+        ]
+        facts["expected_profit"] = _move(
+            "expected profit on the week's sales", *profit, money, guess=guess
+        )
+    if inputs := what_is_new(old, new):
         kept = money(kept_cost(week, before, new))
         facts["cost_of_the_old_orders"] = (
-            f"the old orders would cost {guess}{kept} with the new forecast"
+            f"the old orders would cost {guess}{kept} with the new {inputs}"
         )
-    weeks = with_forecast(week, old), with_forecast(week, new)
     facts["planned_cost"] = _move(
         "planned cost", before.expected_cost, after.expected_cost, money, guess=guess
     )
@@ -122,7 +145,19 @@ def build_facts(week, before, after, old, new):
         "the share of demand covered", *fill, "{:.1f}%".format, 1, guess=guess
     )
 
-    spend = [spend_by_supplier(week, plan.orders) for plan in (before, after)]
+    loss = [
+        (then.costs["loss_cost"] * plan.orders).sum()
+        for then, plan in zip(weeks, (before, after), strict=True)
+    ]
+    if any(round(amount, 2) for amount in loss):
+        facts["loss_below_cost"] = _move(
+            "the loss on units bought above their selling price", *loss, money
+        )
+
+    spend = [
+        spend_by_supplier(then, plan.orders)
+        for then, plan in zip(weeks, (before, after), strict=True)
+    ]
     facts["total_spend"] = _move("total spend", spend[0].sum(), spend[1].sum(), money)
     for name in spend[0].index:
         facts[f"spend_{name}"] = _move(f"spend with {name}", spend[0][name], spend[1][name], money)
@@ -154,7 +189,9 @@ def build_facts(week, before, after, old, new):
         facts["limits_that_matter"] = f"{names} {verb} the plan back"
     else:
         facts["limits_that_matter"] = "no limit holds the plan back"
-    for key in matter:
+    # Next to an agreed overrun, a limit is only just wide enough, and the value of one more
+    # dollar isn't well defined.
+    for key in [] if new.over else matter:
         facts[f"value_of_{key}"] = (
             f"{now[key][2]} would lower planned cost by about {money(worth[key])}"
         )
@@ -207,7 +244,7 @@ def fill_in(text, facts):
 def plain_text(facts):
     """Return an explanation that needs no LLM, for when its text can't be used."""
     text = "{planned_cost}, and {demand_filled}. {limits_that_matter}."
-    text += "".join(f" {{{name}}}." for name in facts if name.startswith(("over_", "overstock_")))
+    text += "".join(f" {{{name}}}." for name in facts if name.startswith(EXTRA))
     return fill_in(text, facts)
 
 

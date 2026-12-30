@@ -32,7 +32,18 @@ from src.agent import (
 )
 from src.explain import TRIES, build_facts, check, explain
 from src.llm import MODEL, PRICES, Call, Claude, LLMError, Unavailable
-from src.plan import SUPPLIERS, Constraints, add_week_options, read_week, solve, spend_by_supplier
+from src.plan import (
+    DOLLARS,
+    NEW_PRICE,
+    PERCENT,
+    SUPPLIERS,
+    Constraints,
+    MinimumClash,
+    add_week_options,
+    read_week,
+    solve,
+    spend_by_supplier,
+)
 
 CASES = "evals/tune.jsonl"
 OUT_DIR = Path("data/eval")
@@ -56,6 +67,7 @@ LIMITS = {
     "budget": ("set_budget", "max_spend"),
     "units": ("set_capacity", "max_units"),
     "fill": ("set_min_fill", "min_fill"),
+    "quantile": ("set_stock_target", "quantile"),
 }
 # The same for what is set per supplier or item, written as in "S1 min spend".
 PER_NAME = {
@@ -63,6 +75,7 @@ PER_NAME = {
     "min units": ("set_supplier_min_units", "supplier_id", "min_units"),
     "forecast": ("set_forecast_change", "item_id", "percent"),
 }
+PRICES_OF = {"unit cost": "unit_cost", "selling price": "selling_price"}
 SHOWS = {f"show {question}": tool for tool, question in QUESTIONS.items()}
 
 # The model never sees which items exist, so every ID that a case names counts as one.
@@ -132,14 +145,25 @@ def to_calls(limits):
     """Return the tool calls for what is expected, such as {"S2": 300, "fill": 0.95}.
 
     "S1 min spend", "S1 min units" and "FOODS_3_406 forecast" are changes too. "show orders",
-    "show stockout" and "show substitutes" are questions, with what they are about. "show cost"
-    is always about the whole plan, so its value isn't used.
+    "show stockout", "show substitutes" and "show gain" are questions, with what they are about.
+    "show target" has a quantile and "show export" one name or a list. "show cost" is always about
+    the whole plan, so its value isn't used. "FOODS_3_406 unit cost" and "FOODS_3_406 selling price"
+    are a number for a change in dollars, "10%" for one in percent or "=3.5" for a new price.
     """
     calls = []
     for name, value in limits.items():
         first, _, rest = name.partition(" ")
         if name == "show cost":
             calls.append(Call("", SHOWS[name], {}))
+        elif name == "show target":
+            calls.append(Call("", SHOWS[name], {"quantile": value}))
+        elif name == "show export":
+            names = [value] if isinstance(value, str) else value
+            calls.append(Call("", SHOWS[name], {"names": names}))
+        elif rest in PRICES_OF:
+            amount, unit = _price_amount(value)
+            arguments = {"item_id": first, "price": PRICES_OF[rest]}
+            calls.append(Call("", "set_price", arguments | {"amount": amount, "amount_in": unit}))
         elif name in SHOWS:
             for one in [value] if isinstance(value, str) else value:
                 calls.append(Call("", SHOWS[name], {"about": one}))
@@ -155,6 +179,14 @@ def to_calls(limits):
     return calls
 
 
+def _price_amount(value):
+    if not isinstance(value, str):
+        return value, DOLLARS
+    if value.endswith("%"):
+        return float(value[:-1]), PERCENT
+    return float(value.removeprefix("=")), NEW_PRICE
+
+
 def _try(calls, limits, items):
     """Return the limits and questions after the calls, or None if the code rejects them."""
     changes, questions = split_calls(calls)
@@ -166,6 +198,8 @@ def _try(calls, limits, items):
 
 def _bare(value):
     """Return a name without a word such as "item" before it, in capitals."""
+    if isinstance(value, list):
+        return sorted(_bare(one) for one in value)
     if not isinstance(value, str):
         return value
     return re.sub(r"^(ITEM|SUPPLIER)\s+", "", value.strip().upper())
@@ -400,6 +434,11 @@ def changes_to_explain(week, plan):
     for change, words in ((-15, "15% less"), (20, "20% more")):
         limits = replace(week.limits, forecast_changes={item: change})
         changes.append((f"we expect {words} demand for {item}", limits))
+    cost = round(week.costs.loc[item, "unit_cost"] * 0.25, 2)
+    for change, words in ((cost, "up"), (-cost, "down")):
+        limits = replace(week.limits, price_changes={(item, "unit_cost"): (change, DOLLARS)})
+        changes.append((f"the unit price of {item} is {words} ${cost:,.2f}", limits))
+    changes.append(("plan for the 80th quantile", replace(week.limits, quantile=0.8)))
     return changes
 
 
@@ -408,7 +447,11 @@ def explanation_report(week, make_llm, repeats):
     before = solve(week, week.limits)
     jobs = []
     for request, limits in changes_to_explain(week, before):
-        after = solve(week, limits, before.orders)
+        try:
+            after = solve(week, limits, before.orders)
+        except MinimumClash as clash:
+            limits = replace(limits, over=clash.over)
+            after = solve(week, limits, before.orders)
         if not (after.orders == before.orders).all():
             jobs += [(request, build_facts(week, before, after, week.limits, limits))] * repeats
 

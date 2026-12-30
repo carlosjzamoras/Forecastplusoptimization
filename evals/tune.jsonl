@@ -110,3 +110,53 @@
 {"category": "question", "say": "How much are we spending in total?", "expect": [{"show cost": "all"}, {"show orders": "all"}]}
 {"category": "change and question", "say": "Demand for FOODS_3_711 will be 10% higher. What's its stockout risk then?", "expect": {"FOODS_3_711 forecast": 10, "show stockout": "FOODS_3_711"}}
 {"category": "change and question", "say": "S1 has a $500 minimum. Show me the quantity from each supplier after that.", "expect": {"S1 min spend": 500, "show orders": "all"}}
+{"category": "change", "say": "Don't go past $380 with S3 this week", "expect": {"S3": 380}}
+{"category": "change", "say": "The most we can handle in the stockroom is 875 units", "expect": {"units": 875}}
+{"category": "change", "say": "We've agreed to buy $650 or more from S2 every week", "expect": {"S2 min spend": 650}}
+{"category": "change", "say": "S3 won't ship fewer than 140 units", "expect": {"S3 min units": 140}}
+{"category": "change", "say": "The planners cut their outlook for FOODS_3_711 by 25%", "expect": {"FOODS_3_711 forecast": -25}}
+{"category": "change", "say": "There's a promotion on FOODS_3_282, so add 40% to its demand", "expect": {"FOODS_3_282 forecast": 40}}
+{"category": "change", "say": "Total spend no higher than $1,350, and at least 60 units from S1", "expect": {"budget": 1350, "S1 min units": 60}}
+{"category": "question", "say": "List what I need to buy from S3", "expect": {"show orders": "S3"}}
+{"category": "question", "say": "How likely are we to run short of HOUSEHOLD_1_151?", "expect": {"show stockout": "HOUSEHOLD_1_151"}}
+{"category": "question", "say": "If we can't get FOODS_3_282, what else could go on the shelf?", "expect": {"show substitutes": "FOODS_3_282"}}
+{"category": "question", "say": ["Cap S1 at $350", "Is this plan more expensive than the one we had?"], "expect": {"show cost": "all"}}
+{"category": "change and question", "say": "Sales of FOODS_3_406 should rise 12%. How many should we order then?", "expect": {"FOODS_3_406 forecast": 12, "show orders": "FOODS_3_406"}}
+{"category": "no change", "say": "The minimum for S2 went up", "expect": "ask"}
+{"category": "no change", "say": "When will the S1 delivery arrive?", "expect": "refuse"}
+{"category": "stock target", "say": "Change the forecast to the 90th quantile.", "expect": {"quantile": 0.9}}
+{"category": "lost revenue", "say": "if we meet demand at the 80th quantile what is our expected cost compared to potential loss in revenue.", "expect": {"show target": 0.8}}
+{"category": "export", "say": "Export a csv with the order quantities for specific items and the specific vendor.", "expect": ["ask", {"show export": "all"}]}
+{"category": "price change", "say": "The unit price of y has increase by $2.", "expect": [{"y unit cost": 2}, "ask", "refuse"]}
+{"category": "price change", "say": "The unit price of y has decreased by $2.", "expect": [{"y unit cost": -2}, "ask", "refuse"]}
+{"category": "one more unit", "say": "Return the sensitivity analysis results for item, how much is there to gain for on additional unit of y.", "expect": [{"show gain": "y"}, "ask", "refuse"]}
+{"category": "price change", "say": "The unit price of FOODS_3_406 has increase by $2.", "expect": {"FOODS_3_406 unit cost": 2}}
+{"category": "price change", "say": "The unit price of FOODS_3_406 has decreased by $2.", "expect": {"FOODS_3_406 unit cost": -2}}
+{"category": "one more unit", "say": "Return the sensitivity analysis results for item, how much is there to gain for on additional unit of FOODS_3_406.", "expect": {"show gain": "FOODS_3_406"}}
+{"category": "stock target", "say": "Plan for P95 demand", "expect": {"quantile": 0.95}}
+{"category": "stock target", "say": "Stock every item so that we cover its 85th percentile", "expect": {"quantile": 0.85}}
+{"category": "stock target", "say": ["Use the 90th quantile", "Go with the 80th instead"], "expect": {"quantile": 0.8}}
+{"category": "stock target", "say": ["Use the 90th quantile", "Drop that quantile target again"], "expect": {"quantile": 0}}
+{"category": "stock target", "say": "Use a higher quantile", "expect": "ask"}
+{"category": "stock target", "say": "Stock FOODS_3_406 at the 95th quantile", "expect": ["ask", "refuse"]}
+{"category": "stock target", "say": "Use the 100th percentile", "expect": [{"quantile": 1}, "ask", "refuse"]}
+{"category": "stock target", "say": "We want a 90% service level", "expect": {"fill": 0.9}}
+{"category": "price change", "say": "S2 now charges 50 cents more for FOODS_3_711", "expect": {"FOODS_3_711 unit cost": 0.5}}
+{"category": "price change", "say": "HOUSEHOLD_1_151 costs us 10% less from now on", "expect": {"HOUSEHOLD_1_151 unit cost": "-10%"}}
+{"category": "price change", "say": "The supplier's new price for FOODS_3_406 is $1.75", "expect": {"FOODS_3_406 unit cost": "=1.75"}}
+{"category": "price change", "say": "We're raising the shelf price of FOODS_3_406 by 30 cents", "expect": {"FOODS_3_406 selling price": 0.3}}
+{"category": "price change", "say": "Customers will pay $1 less for FOODS_3_282 this week", "expect": {"FOODS_3_282 selling price": -1}}
+{"category": "price change", "say": ["The unit price of FOODS_3_406 went up $2", "Sorry, that should be $1"], "expect": {"FOODS_3_406 unit cost": 1}}
+{"category": "price change", "say": "FOODS_3_406 got more expensive", "expect": "ask"}
+{"category": "price change", "say": "Everything from S1 costs 5% more now", "expect": ["ask", "refuse"]}
+{"category": "price change", "say": "FOODS_3_406 costs $1 more and FOODS_3_711 costs $1 less", "expect": {"FOODS_3_406 unit cost": 1, "FOODS_3_711 unit cost": -1}}
+{"category": "lost revenue", "say": "What would it cost to cover the 95th quantile, and how much revenue would we still lose?", "expect": {"show target": 0.95}}
+{"category": "lost revenue", "say": "How much revenue are we expected to lose with this plan?", "expect": {"show cost": "all"}}
+{"category": "one more unit", "say": "What is one more unit of HOUSEHOLD_1_151 worth?", "expect": {"show gain": "HOUSEHOLD_1_151"}}
+{"category": "one more unit", "say": "Where would one extra unit help us the most?", "expect": {"show gain": "all"}}
+{"category": "one more unit", "say": "Add one more unit of FOODS_3_406 to the order", "expect": ["ask", "refuse"]}
+{"category": "export", "say": "Save the whole order to a CSV", "expect": {"show export": "all"}}
+{"category": "export", "say": "Give me a csv of what we order from S2", "expect": {"show export": "S2"}}
+{"category": "export", "say": "Export the quantities for FOODS_3_406 and FOODS_3_711 with their suppliers", "expect": {"show export": ["FOODS_3_406", "FOODS_3_711"]}}
+{"category": "export", "say": "Cap S2 at $300 and export the S2 order to a file", "expect": {"S2": 300, "show export": "S2"}}
+{"category": "export", "say": "Email the order to S1", "expect": ["ask", "refuse"]}
