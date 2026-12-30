@@ -2,8 +2,8 @@
 
 Forecasts retail demand on the public M5 data, then solves for the best weekly
 order quantities. So far the repo contains the data step, the baseline forecast, the
-LightGBM model, the order optimizer, a chat that changes its limits in plain English
-and explains the result, and a test of how often the chat reads a request correctly.
+LightGBM model, the order optimizer, a chat that changes its limits and answers questions
+about the order in plain English, and a test of how often the chat reads a request correctly.
 
 ## Setup
 
@@ -343,7 +343,8 @@ HiGHS minimizes the average of `short_cost * short + hold_cost * left` over the 
 summed over all items. Total `unit_cost * order` stays within the budget and total `order`
 within the capacity. If a supplier has a cap, `unit_cost * order` over its items stays within it.
 A minimum fill keeps the expected units short, over all items together, within
-`(1 - fill) * expected demand`.
+`(1 - fill) * expected demand`. A supplier minimum is a floor on that supplier's total
+`unit_cost * order` or `order`.
 
 ### Assumptions
 
@@ -375,8 +376,28 @@ Type a change such as `cap S2 at $300`. The steps are always the same:
 5. Claude explains the change in a few sentences, and the code fills in every figure.
 
 Confirmed changes add up. `reset` goes back to the original limits and `quit` ends the chat.
-There are four tools: a cap on spend with one supplier, the total budget, the total units, and
-a minimum fill, such as `fill at least 80% of demand`. The before-and-after report is computed
+What it can change:
+
+| | For example |
+| --- | --- |
+| The most to spend with one supplier | `cap S2 at $300` |
+| The total budget or total units | `keep the order under 900 units` |
+| The share of demand to cover | `fill at least 80% of demand` |
+| The least to order from one supplier, in dollars or units | `S1 has a minimum spend of $500` |
+| The forecast of one item, by a percentage | `we expect 15% less demand for FOODS_3_406` |
+
+What it can answer about the current plan, without a confirmation because nothing changes:
+
+| | For example |
+| --- | --- |
+| Units and dollars to order | `how much do we order from each supplier?` |
+| Stockout risk | `what is the stockout risk for FOODS_3_711?` |
+| Planned cost and spend, before and after | `how much did that cost us?` |
+| Possible substitutes | `S1 is a supply risk, suggest substitutes` |
+
+`src/answers.py` computes these answers and Claude never sees them. One message can hold changes
+and questions, and the questions are then answered for the new plan. Lead times, past stock,
+past orders and product names aren't in M5, so the chat says that it doesn't have them. The before-and-after report is computed
 by the code, not written by the model.
 
 ### How the explanation is checked
@@ -394,9 +415,66 @@ The model may only write names, commas, periods and joining words such as "becau
 The code rejects anything else, a name that isn't on the list, or more than six facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
 its own, built from the same facts, and says so.
 
+### Supplier minimums
+
+A minimum is always met, even when it is more than anyone is expected to buy. The report then
+gives the overstock from that supplier in units and in dollars at cost:
+
+- **Overstock** is what is ordered beyond expected demand. Stock on hand covers demand first, and
+  what is left of it isn't counted, so the overstock is never more than the order.
+- **What the minimum causes** is the difference with the best plan that has no supplier
+  minimums. A plan without one has some overstock too, because it allows for weeks when demand is
+  above average.
+
+The report also says how much the minimums add to planned cost, against that same plan and with
+the same forecast. The change from the previous plan would mix that with any forecast change.
+
+A minimum may not fit in the budget, the unit limit or that supplier's own cap. The code then
+works out the smallest overrun that makes it fit and shows it, such as "$200.60 over the total
+budget". Nothing changes until you choose: `over` accepts the overrun, `without` leaves the
+minimum out, and Enter keeps the current plan. If you accept, every later report says by how much the
+order is over. An overrun that has to grow is asked about again.
+
+The plan doesn't spread overstock over items. Holding cost is the same share of unit cost for
+every item, so once an item is stocked for the highest demand scenario, a dollar more of it costs
+the same as a dollar more of any other. Where the overstock beyond that point lands is therefore an
+arbitrary choice between equally cheap plans. In one run, an item with no order got 126 units. A limit per item, or a holding cost that rises
+with the amount, would spread it.
+
+The smallest overrun leaves no money for the suppliers without a minimum. To keep ordering from them,
+raise the budget by more. If several limits are exceeded, the model minimizes the sum of
+the overruns, each as a share of its limit, because dollars and units can't be added.
+
+Real M5 data, the week from 2016-05-15, budget $1,499.40:
+
+| S1 minimum | Planned cost | Added by the minimum | Overstock from S1 | Demand filled |
+| --- | --- | --- | --- | --- |
+| none | $362.61 | | not shown | 75.4% |
+| $1,200 | $815.70 | $453.09 | 345 units, $645.95 | 48.4% |
+| $1,700, $200.60 over budget | $1,128.70 | $766.09 | 632 units, $1,145.95 | 32.2% |
+
+Both minimums take money from S2 and S3, so the plan has too much of S1's items and runs short of the rest.
+
+### Forecast changes
+
+A change is a percentage of the model's own forecast for one item, and moves its whole range. A
+second change to the same item replaces the first. The confirmation shows expected demand before and
+after. The report also gives what the current orders would cost under the new forecast, because
+the planned cost changes for two reasons: demand is different, and so are the orders.
+
+### Stockout risk and substitutes
+
+The risk is the chance that the week's demand is higher than the stock plus the order. It is read
+off the same demand curve that the solver uses. The backtest checks that curve at 50%, 80% and
+95%, not at every point, and the risk of a single item is less certain than the average.
+
+Substitutes are items from another supplier in the same department with a price within 25%. M5
+has no product names, so nobody has checked that shoppers would accept them, and every answer says so.
+
 ### When a request can't be met
 
-Ordering nothing meets every cap, so only a minimum fill can be impossible. The code then says
+Apart from a supplier minimum, only a minimum fill can be impossible, because ordering nothing
+meets every cap. The code then says
 so, gives the highest fill that the other limits allow, names them, and keeps the current plan. With a
 minimum fill in place, a new cap can be impossible too.
 
@@ -423,7 +501,13 @@ The default model is Claude Haiku 5.5. `--model claude-sonnet-5-6` tries a large
 python -m src.plan
 python -m src.plan --cap S2=300 --budget 1200
 python -m src.plan --min-fill 0.8
+python -m src.plan --min-spend S1=500 --min-units S2=50 --forecast FOODS_3_406=-15
+python -m src.answers orders S1
+python -m src.answers stockout FOODS_3_711
+python -m src.answers substitutes S1
 ```
+
+If a minimum doesn't fit, `src.plan` shows the smallest overrun and stops. `--go-over` accepts it.
 
 The first command shows the current plan, including the spend with each supplier. Look there
 for a cap that makes a difference: the budget for the whole order is about $1,500.
@@ -475,17 +559,20 @@ A case is one line with what the user types and what should happen:
 {"category": "bad value", "say": "cap S2 at -$200", "expect": [{"S2": -200}, "ask", "refuse"]}
 ```
 
-`expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share), `ask`,
-`refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
+`expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share, or
+`S1 min spend`, `S1 min units` and `FOODS_3_406 forecast` in percent), a question for the code
+(`show orders`, `show stockout` or `show substitutes`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
 `say` can be a list too, for a conversation, and then only the last reply is scored.
-`mention` is a word the reply has to contain, or a list of words of which one is enough.
+`mention` is a word the reply has to contain, or a list of words of which one is enough. `avoid`
+is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
-There are 44 cases to tune against, and two sets to be scored only once the tuning is done: 14
-in `evals/fresh.jsonl`, and 18 in `evals/user.jsonl` that the project's owner wrote. To add another set, put it in a file of
-its own:
+There are 112 cases to tune against. They include the two sets that were held out until the
+first final score below, because their results have been read since. Two new sets are scored only
+once the tuning is done: 9 cases in `evals/owner.jsonl`, from requests that the project's owner wrote, and
+14 in `evals/author.jsonl`, written by the author of the prompt. Another set goes in a file of its own:
 
 ```
-python -m src.evaluate --cases evals/fresh.jsonl
+python -m src.evaluate --cases evals/owner.jsonl
 ```
 
 Failures are listed with the worst first:
@@ -494,14 +581,18 @@ Failures are listed with the worst first:
 | --- | --- | --- |
 | Wrong change | A change nobody asked for reaches the confirmation | A wrong order, if they don't notice |
 | Stopped by the code | A wrong change, with values that aren't allowed | An error message |
-| Missed change | A question or refusal for a clear request | Typing it again |
-| Wrong reply | Rightly no change, but no question or reason either | Some confusion |
+| Missed request | A question or refusal for a clear request | Typing it again |
+| Wrong reply | Rightly no change, but no question or reason, or a misleading answer | Some confusion |
 | No usable reply | The model was cut off or declined | Typing it again |
 
 `python -m src.evaluate --explanations` measures how often an explanation passes its check on
 the first or second try. It needs the data, because it explains real changes to the plan.
 
-#### Results
+#### Results before supplier minimums, forecast changes and questions
+
+These are for the version with four tools. Its tuned set had 44 cases, and the held-out ones
+were in `evals/fresh.jsonl` and `evals/user.jsonl`. The results of the version with
+more tools come after them.
 
 First run, Claude Haiku 5.5 on 2026-12-29, 40 cases with three runs each: 37 cases were right in
 every run (92%, and the true rate could be 80% to 97%), and none of the 120 runs led to a wrong
@@ -562,7 +653,8 @@ another one with a real name in place of "supplier A" or "item x". That set show
 assistant knows its limits, not that it is useful for these requests.
 
 **What the score misses.** It covers the action, not everything a reply says. Reading all 54
-replies to the owner's requests turned up two problems, which are recorded here and not fixed:
+replies to the owner's requests turned up two problems. The prompt has been changed for both since, and the cases now check for them
+with `avoid`:
 
 - **12 replies say the report has something it doesn't**: stockout risk (6 of 6 replies), the
   quantity from each supplier (2 of 3), lead time (2 of 6) and past spend with a supplier (2 of
@@ -576,6 +668,61 @@ replies to the owner's requests turned up two problems, which are recorded here 
 Failure types seen over all runs: dropping part of a request, using a limit on the whole order in
 place of one on a supplier, helping with something off topic, and pointing to information that
 isn't there. The first three were fixed during tuning.
+
+#### Results with supplier minimums, forecast changes and questions
+
+First run, Claude Haiku 5.5 on 2026-12-29, 106 cases with three runs each: 103 were right in every run
+(97%, and the true rate could be 92% to 99%), and none of the 318 runs led to a wrong change. It
+cost $0.13. None of the lead time, past stock and past spend requests pointed to the report.
+What failed:
+
+| Request | What happened | What changed |
+| --- | --- | --- |
+| "S2 has a minimum spend amount of $500." | It asked whether to set it (2 of 3 runs) | The prompt: a stated limit is a request |
+| "S1 has a $500 minimum", then "Drop the minimum for S1 to zero" | It passed on the zero, but no minimum was in place, most likely because it had asked in the first step too (3 of 3) | The same, and the report now shows the earlier steps |
+| "cap s2 at $300", then "How much did that cost us?" | It showed the orders, not the cost (3 of 3) | A new tool that shows the cost before and after |
+
+The expected answer of the last one changed with the tool: before, it was a reply that points to
+the report. Six cases were added, which makes 112.
+
+Second and third run, both after those changes: 112 of 112 were right in every run, with no wrong
+changes in 672 runs. The true rate could still be as low as 97%, and these are the cases that the prompt was
+tuned on. The prompt was frozen after this.
+
+##### Final accuracy
+
+Scored once on 2026-12-30, after the prompt was frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| The owner's requests, none of them supported | 8 of 9 | 56% to 98% | 0 of 27 runs |
+| The author's requests, mostly supported | 14 of 14 | 78% to 100% | 0 of 42 runs |
+| Tuned on, for comparison | 112 of 112 | 97% to 100% | 0 of 672 runs |
+
+The two sets measure different things, so they aren't added up. The owner asked for a different
+forecast quantile, the cost of a service level, a CSV file, a price change and the gain from one more
+unit. The assistant can't do any of these, so the expected result, set before the run, was that it
+says so. Three of the nine repeat another one with a real item name. The author's set covers what it
+can do, but whoever writes the prompt also knows what it handles.
+
+**The miss.** "if we meet demand at the 80th quantile what is our expected cost compared to potential loss in
+revenue" was wrong in 1 of 3 runs. It showed the cost and the stockout risk of the current plan, and
+didn't say that it had left out the 80th quantile and the lost revenue.
+
+**What the score misses.** The check for a refusal only looks at the wording, so every reply was read as well.
+Two of the 27 replies to the owner's requests were scored as right but say something untrue. They
+are recorded here and not fixed, because a fix after the final test would need a new one:
+
+- For a price cut on FOODS_3_406, one said "If the price drop is only a cost change, the plan will
+  already reflect it." It won't. The plan uses the latest price in the M5 data, and nothing in the
+  chat can change it.
+- For lost revenue, one said "The data has no revenue or price-loss figures". M5 has selling prices, and
+  the cost of running short is the margin lost on them. The prompt never says so.
+
+Both are claims about how the plan works that the prompt doesn't cover.
+
+Explanations of 11 changes, three each, now with a supplier minimum and forecast changes: 30 passed the
+check on the first try, 3 on the second, and none was replaced by the code's own text.
 
 ### The week being planned
 
@@ -687,6 +834,19 @@ The tests use a small synthetic dataset in the M5 format, generated by
   says how close it got. Without one, the plan is still the exact lowest cost.
 - **The minimum fill covers all items together, not each one.** The solver can still let one item
   run short if others make up for it.
+- **A supplier minimum is a hard floor, not a choice.** Many real contracts let a buyer skip an
+  order or pay a penalty for a small one. Here the owner of the project asked for the simple case: the
+  minimum is met and the overstock is reported. A penalty would add one yes-or-no variable per
+  supplier: order at least the minimum, or pay. That is the natural next step.
+- **The code asks before it goes over a limit.** A minimum can clash with the budget. Refusing
+  hides how close it was, and relaxing the budget silently spends money nobody approved. So a
+  second model, with the caps allowed to stretch, finds the least overrun, and the user decides.
+- **The least overrun isn't the best plan.** It answers "what does it take", so it ignores
+  shortages. Accepting it can leave other suppliers with nothing, and the question says so.
+- **A forecast change is the planner's, not the model's.** It is kept apart from the forecast,
+  so it can be replaced or undone, and the report always lists it.
+- **Answers about the plan skip the LLM.** It picks the question and the item, and the code
+  writes the answer. That rules out a wrong figure, but the LLM can't discuss the result either.
 - **Values are checked in code, not in the prompt.** The API holds arguments to the schema,
   so an unknown supplier can't come back. A schema can't rule out a negative amount, so the
   code checks everything again. If one part of a request is invalid, none of it is applied.

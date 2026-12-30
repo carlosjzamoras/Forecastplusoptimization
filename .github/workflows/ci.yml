@@ -32,3 +32,10 @@ jobs:
         run: python -m src.simulate --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --past-forecasts data/sample/past_forecasts.parquet --out data/sample/orders.parquet
       - name: Plan a week with a supplier cap on the synthetic sample
         run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --cap S2=60 --min-fill 0.1
+      - name: Go over the budget for a supplier minimum on the synthetic sample
+        run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --min-spend S1=1000 --min-units S2=20 --go-over
+      - name: Answer questions about the plan on the synthetic sample
+        run: |
+          python -m src.answers orders --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+          python -m src.answers stockout --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+          python -m src.answers substitutes S1 --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet

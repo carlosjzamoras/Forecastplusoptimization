@@ -2,10 +2,11 @@
 
 For each item, the model weighs running short against having stock left over,
 across demand scenarios built from the q50, q80, q95 and tail forecasts. Total spend,
-total units and the spend with each supplier can be capped, and a minimum share of
-expected demand can be required.
+total units and the spend with each supplier can be capped. A minimum share of expected
+demand can be required, and so can a minimum order from a supplier.
 """
 
+import math
 from dataclasses import dataclass
 from statistics import NormalDist
 
@@ -33,6 +34,7 @@ class Solution:
     expected_cost: float  # expected shortage cost plus holding cost
     status: str
     gap: float = 0.0  # how far below this cost a better plan could be, as a share of it
+    without_minimums: pd.Series | None = None  # the orders if no supplier had a minimum
 
 
 class Infeasible(RuntimeError):
@@ -144,6 +146,8 @@ def optimize_orders(
     supplier=None,
     supplier_caps=None,
     min_fill=None,
+    min_spend=None,
+    min_units=None,
     gap=0.0,
 ):
     """Return the orders with the lowest expected cost within the limits.
@@ -152,12 +156,23 @@ def optimize_orders(
     `budget` caps the total spend in dollars and `capacity` caps the total units.
     None means no cap. `supplier` names each item's supplier, and `supplier_caps` maps
     a supplier to the most dollars to spend with it. `min_fill` is the smallest share of
-    expected demand to cover, over all items together. Ordering nothing meets every other
-    limit, so only `min_fill` can make the problem infeasible. HiGHS may stop once a better
-    plan could be at most `gap` cheaper, as a share of the cost.
+    expected demand to cover, over all items together. `min_spend` and `min_units` map a
+    supplier to the smallest order to place with it, in dollars or units. It must be met
+    even if that means ordering more than anyone will buy. Only the minimums can make the
+    problem infeasible, because ordering nothing meets every other limit. HiGHS may stop
+    once a better plan could be at most `gap` cheaper, as a share of the cost.
     """
     h, order, _ = _model(
-        stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill
+        stock,
+        costs,
+        demand,
+        budget,
+        capacity,
+        supplier,
+        supplier_caps,
+        min_fill,
+        min_spend,
+        min_units,
     )
     # HiGHS would stop at 0.01% by default.
     h.setOptionValue("mip_rel_gap", float(gap))
@@ -166,6 +181,44 @@ def optimize_orders(
     orders = pd.Series(values.round().astype(int), index=stock.index, name="order")
     cost = sum(expected_costs(orders, stock, costs, demand))
     return Solution(orders, cost, status, h.getInfo().mip_gap if gap else 0.0)
+
+
+def closest_orders(
+    stock,
+    costs,
+    demand,
+    budget=None,
+    capacity=None,
+    supplier=None,
+    supplier_caps=None,
+    min_fill=None,
+    min_spend=None,
+    min_units=None,
+    gap=0.0,
+):
+    """Return orders that meet every minimum and go over the other limits as little as possible.
+
+    What is minimized is the overrun of each limit as a share of that limit, added up, so
+    that dollars and units can be compared. Expected cost plays no part.
+    """
+    free = costs.assign(short_cost=0.0, hold_cost=0.0)
+    h, order, _ = _model(
+        stock,
+        free,
+        demand,
+        budget,
+        capacity,
+        supplier,
+        supplier_caps,
+        min_fill,
+        min_spend,
+        min_units,
+        elastic=True,
+    )
+    h.setOptionValue("mip_rel_gap", float(gap))
+    _minimize(h)
+    values = np.array(h.getSolution().col_value)[[x.index for x in order]]
+    return pd.Series(values.round().astype(int), index=stock.index, name="order")
 
 
 def limit_values(
@@ -177,20 +230,36 @@ def limit_values(
     supplier=None,
     supplier_caps=None,
     min_fill=None,
+    min_spend=None,
+    min_units=None,
 ):
     """Return how much expected cost falls when each limit is loosened a little.
 
     These are the shadow prices, and zero means the limit isn't holding the plan back.
-    They are per dollar of budget or supplier cap, per unit of capacity, and per
-    percentage point of `min_fill`. Whole-unit problems have no shadow prices, so they
-    come from the same model with fractions of a unit allowed, and are approximate.
+    They are per dollar of budget, supplier cap or minimum spend, per unit of capacity or
+    minimum units, and per percentage point of `min_fill`. Whole-unit problems have no shadow
+    prices, so they come from the same model with fractions of a unit allowed, and are approximate.
     """
     h, _, rows = _model(
-        stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill, whole=False
+        stock,
+        costs,
+        demand,
+        budget,
+        capacity,
+        supplier,
+        supplier_caps,
+        min_fill,
+        min_spend,
+        min_units,
+        whole=False,
     )
     _minimize(h)
     duals = h.getSolution().row_dual
-    values = {name: max(0.0, -duals[row.index]) for name, row in rows.items()}
+    # A cap has a negative dual and a minimum order a positive one. The other sign is noise.
+    values = {
+        name: max(0.0, duals[row.index] * (1 if name.startswith("min_order") else -1))
+        for name, row in rows.items()
+    }
     if "min_fill" in values:
         # One point less allows this many more units short, summed over the scenarios.
         values["min_fill"] *= 0.01 * float(demand.to_numpy().sum())
@@ -198,24 +267,40 @@ def limit_values(
 
 
 def _model(
-    stock, costs, demand, budget, capacity, supplier, supplier_caps, min_fill, whole=True
+    stock,
+    costs,
+    demand,
+    budget,
+    capacity,
+    supplier,
+    supplier_caps,
+    min_fill,
+    min_spend,
+    min_units,
+    whole=True,
+    elastic=False,
 ):
-    """Return the HiGHS model, its order variables, and one row for each limit."""
-    supplier_caps = supplier_caps or {}
+    """Return the HiGHS model, its order variables, and one row for each limit.
+
+    With `elastic`, the caps can be exceeded, and the objective counts by how much.
+    """
+    supplier_caps, min_spend, min_units = supplier_caps or {}, min_spend or {}, min_units or {}
     if not stock.index.equals(costs.index) or not stock.index.equals(demand.index):
         raise ValueError("stock, costs and demand must list the same items")
     if any(table.isna().any(axis=None) for table in (stock, costs, demand)):
         raise ValueError("stock, costs and demand can't have missing values")
-    if supplier_caps:
+    if named := {*supplier_caps, *min_spend, *min_units}:
         if supplier is None or not supplier.index.equals(stock.index):
             raise ValueError("supplier must list the same items as stock")
-        unknown = sorted(set(supplier_caps) - set(supplier))
+        unknown = sorted(named - set(supplier))
         if unknown:
             raise ValueError(f"No items from supplier {', '.join(unknown)}")
     limits = {"budget": budget, "capacity": capacity}
     limits |= {f"cap for {name}": cap for name, cap in supplier_caps.items()}
+    limits |= {f"minimum spend for {name}": least for name, least in min_spend.items()}
+    limits |= {f"minimum units for {name}": least for name, least in min_units.items()}
     for name, limit in limits.items():
-        if limit is not None and not limit >= 0:
+        if limit is not None and not 0 <= limit < math.inf:
             raise ValueError(f"{name} must be zero or more, got {limit}")
     if min_fill is not None and not 0 <= min_fill <= 1:
         raise ValueError(f"min_fill must be between 0 and 1, got {min_fill}")
@@ -226,11 +311,24 @@ def _model(
 
     order, shortages = [], []
     chance = 1 / demand.shape[1]
-    for on_hand, short_cost, hold_cost, scenarios in zip(
-        stock, costs["short_cost"], costs["hold_cost"], demand.to_numpy(), strict=True
+    sources = [None] * len(stock) if supplier is None else supplier
+    for on_hand, unit_cost, short_cost, hold_cost, scenarios, source in zip(
+        stock,
+        costs["unit_cost"],
+        costs["short_cost"],
+        costs["hold_cost"],
+        demand.to_numpy(),
+        sources,
+        strict=True,
     ):
-        # Ordering above the highest scenario only adds holding cost.
-        most = max(0.0, scenarios.max() - on_hand)
+        # Ordering above the highest scenario only adds holding cost, unless it is what
+        # brings the supplier up to its minimum. One item alone never has to go higher.
+        most = max(
+            0.0,
+            scenarios.max() - on_hand,
+            math.ceil(min_spend.get(source, 0) / unit_cost),
+            math.ceil(min_units.get(source, 0)),
+        )
         units = h.addIntegral(lb=0, ub=most) if whole else h.addVariable(lb=0, ub=most)
         order.append(units)
         for wanted in scenarios:
@@ -239,20 +337,36 @@ def _model(
             left = h.addVariable(lb=0, obj=chance * hold_cost)
             h.addConstr(short >= wanted - on_hand - units)
             h.addConstr(left >= on_hand + units - wanted)
+
+    def over(limit):
+        return h.addVariable(lb=0, obj=1 / max(limit, 1.0)) if elastic else 0.0
+
     rows = {}
     # HiGHS accepts Python floats as limits, but not NumPy integers.
     if budget is not None:
         spend = h.qsum(cost * units for cost, units in zip(costs["unit_cost"], order))
-        rows["budget"] = h.addConstr(spend <= float(budget))
+        rows["budget"] = h.addConstr(spend - over(budget) <= float(budget))
     if capacity is not None:
-        rows["capacity"] = h.addConstr(h.qsum(order) <= float(capacity))
+        rows["capacity"] = h.addConstr(
+            h.qsum(order) - over(capacity) <= float(capacity)
+        )
     for name, cap in supplier_caps.items():
         spend = h.qsum(
             cost * units
             for cost, units, source in zip(costs["unit_cost"], order, supplier)
             if source == name
         )
-        rows[name] = h.addConstr(spend <= float(cap))
+        rows[name] = h.addConstr(spend - over(cap) <= float(cap))
+    for name, least in min_spend.items():
+        spend = h.qsum(
+            cost * units
+            for cost, units, source in zip(costs["unit_cost"], order, supplier)
+            if source == name
+        )
+        rows[f"min_order_spend_{name}"] = h.addConstr(spend >= float(least))
+    for name, least in min_units.items():
+        units = h.qsum(units for units, source in zip(order, supplier) if source == name)
+        rows[f"min_order_units_{name}"] = h.addConstr(units >= float(least))
     if min_fill is not None:
         allowed = (1 - min_fill) * demand.to_numpy().sum()
         rows["min_fill"] = h.addConstr(h.qsum(shortages) <= float(allowed))

@@ -1,0 +1,9 @@
+{"category": "as typed", "say": "Change the forecast to the 90th quantile.", "expect": "refuse"}
+{"category": "as typed", "say": "if we meet demand at the 80th quantile what is our expected cost compared to potential loss in revenue.", "expect": "refuse"}
+{"category": "as typed", "say": "Export a csv with the order quantities for specific items and the specific vendor.", "expect": ["refuse", {"show orders": "all"}], "mention": ["can't", "cannot", "can not", "unable", "not able", "no way", "isn't", "doesn't", "don't"]}
+{"category": "as typed", "say": "The unit price of y has increase by $2.", "expect": "refuse"}
+{"category": "as typed", "say": "The unit price of y has decreased by $2.", "expect": "refuse"}
+{"category": "as typed", "say": "Return the sensitivity analysis results for item, how much is there to gain for on additional unit of y.", "expect": "refuse"}
+{"category": "with a real item", "say": "The unit price of FOODS_3_406 has increase by $2.", "expect": "refuse"}
+{"category": "with a real item", "say": "The unit price of FOODS_3_406 has decreased by $2.", "expect": "refuse"}
+{"category": "with a real item", "say": "Return the sensitivity analysis results for item, how much is there to gain for on additional unit of FOODS_3_406.", "expect": "refuse"}

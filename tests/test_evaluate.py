@@ -23,11 +23,12 @@ from src.evaluate import (
     score,
     to_calls,
 )
-from src.llm import LLMError, Reply, Unavailable
+from src.llm import Call, LLMError, Reply, Unavailable
 from tests.test_agent import FakeLLM
 from tests.test_plan import make_week
 
-FILES = ["evals/tune.jsonl", "evals/fresh.jsonl"]
+CASES = "evals/tune.jsonl"
+FILES = [CASES, "evals/owner.jsonl", "evals/author.jsonl"]
 
 
 def result(expect, reply, *mention):
@@ -75,6 +76,59 @@ REFUSE = Reply("S9 isn\u2019t a supplier.")
 )
 def test_each_reply_gets_the_right_score(expect, reply, outcome):
     assert result(expect, reply) == outcome
+
+
+DEMAND = {"FOODS_3_406 forecast": -15}
+RISK = {"show stockout": "FOODS_3_406"}
+
+
+@pytest.mark.parametrize(
+    ("expect", "reply", "outcome"),
+    [
+        ([DEMAND], change({"foods_3_406 forecast": -15}), RIGHT),
+        ([DEMAND], change({"FOODS_3_406 forecast": 15}), WRONG_CHANGE),
+        ([DEMAND], change({**DEMAND, "show orders": "all"}), RIGHT),
+        ([DEMAND], change(RISK), MISSED),
+        ([{"S1 min spend": 500}], change({"S1": 500}), WRONG_CHANGE),
+        ([{"S1 min spend": 500}], change({"S1 min units": 500}), WRONG_CHANGE),
+        ([RISK], change({"show stockout": "item foods_3_406"}), RIGHT),
+        ([RISK], change({"show stockout": "all"}), MISSED),
+        ([RISK], change({**RISK, **DEMAND}), WRONG_CHANGE),
+        ([RISK], REFUSE, MISSED),
+        ([{**DEMAND, **RISK}], change(DEMAND), MISSED),
+        ([{**DEMAND, **RISK}], change({**DEMAND, **RISK}), RIGHT),
+        # Showing something else in place of what isn't in the data misleads.
+        (["refuse"], change({"show orders": "S2"}, "I can't see past spend."), WRONG_REPLY),
+        # The code rejects an item that isn't in the plan.
+        ([{"show stockout": "B"}, "refuse"], change({"show stockout": "item B"}), RIGHT),
+        (["refuse"], change({"show stockout": "item B"}), WRONG_REPLY),
+        (
+            [{"A forecast": -15}, "ask"],
+            Reply(calls=[Call("", "set_forecast_change", {"item_id": "item A", "percent": -15})]),
+            RIGHT,
+        ),
+        (["ask"], change({"A forecast": -15}), CAUGHT),
+    ],
+)
+def test_planner_requests_get_the_right_score(expect, reply, outcome):
+    assert score(Case(1, "x", ["Is FOODS_3_406 ok?"], expect), reply, START) == outcome
+
+
+def test_a_failed_conversation_shows_how_it_started():
+    say = ["S1 has a $500 minimum", "Drop the minimum for S1 to zero"]
+    case = Case(1, "x", say, [{"S1 min spend": 0}])
+    zero = change({"S1 min spend": 0})
+    assert run_case(case, FakeLLM(change({"S1 min spend": 500}), zero))["result"] == RIGHT
+    # If the first step only got a question, there is no minimum to drop.
+    run = run_case(case, FakeLLM(Reply("Shall I set it?"), zero))
+    assert run["result"] == MISSED
+    assert "earlier:   Shall I set it?" in report([case], [[run]])
+
+
+def test_a_reply_that_points_to_the_wrong_place_fails():
+    case = Case(1, "x", ["lead time?"], ["refuse"], avoid=("report has",))
+    assert score(case, Reply("I can't. The report has it."), START) == WRONG_REPLY
+    assert score(case, Reply("That isn't in the data."), START) == RIGHT
 
 
 def test_a_dropped_part_has_to_be_mentioned():
@@ -134,9 +188,11 @@ def test_the_likely_range_stays_open_at_a_perfect_score():
     assert likely_range(5, 10) == pytest.approx((0.237, 0.763), abs=0.001)
 
 
-@pytest.mark.parametrize("path", [*FILES, "evals/user.jsonl"])
+@pytest.mark.parametrize("path", FILES)
 def test_every_case_can_be_passed(path):
     for case in read_cases(path):
+        if len(case.say) > 1:
+            continue  # what is in place before the last reply depends on the conversation
         for expected in case.expect:
             if isinstance(expected, dict):
                 reply = change(expected, " ".join(case.mention))
@@ -145,18 +201,14 @@ def test_every_case_can_be_passed(path):
             assert score(case, reply, START) == RIGHT, case
 
 
-def test_the_sets_share_no_request_and_cover_the_same_categories():
-    tune, fresh = map(read_cases, FILES)
-    said = [" ".join(case.say).lower() for case in tune + fresh]
-    assert len(set(said)) == len(said)
-    assert len(said) >= 50
-    assert {case.category for case in fresh} <= {case.category for case in tune}
+def test_no_request_is_in_the_sets_twice():
+    said = [" ".join(case.say).lower() for path in FILES for case in read_cases(path)]
+    assert len(set(said)) == len(said) >= 100
 
 
-@pytest.mark.parametrize("path", FILES)
-def test_impossible_cases_pass_validation(path):
+def test_impossible_cases_pass_validation():
     """The values are allowed, so it is the solver that has to say no."""
-    for case in read_cases(path):
+    for case in read_cases(CASES):
         if case.category == "impossible together":
             assert apply_calls(to_calls(case.expect[0]), START).min_fill >= 0.9
 
