@@ -658,7 +658,7 @@ There are 162 cases to tune against. They include the four sets that were held o
 final scores below, because their results have been read since. The nine requests from the
 project's owner now expect the action itself, because the assistant can do them.
 
-The new held-out set is `evals/author.jsonl`: 24 cases by the author of the prompt, written after the
+The latest held-out set is `evals/author.jsonl`: 24 cases by the author of the prompt, written after the
 prompt was frozen and with their expected results set before any run. This time
 the whole held-out set is the author's. Whoever writes the prompt also knows what it handles, so its
 score is weaker evidence than the earlier ones, which included requests from the project's owner. Another set goes in a file of its own:
@@ -787,6 +787,32 @@ were only saved at the end then. With the prompt cache, the full run cost $0.07 
 Explanations of 14 changes, three each, now with price changes and a stock target: 37 passed the check on
 the first try, 4 on the second, and 1 was replaced by the code's own text. Three of the six rejected
 tries used 7 facts where 6 was the most. The model is still asked for 6, but the check now accepts 7.
+In a second run with that change, 38 passed on the first try, 4 on the second, and none was replaced.
+
+##### Final accuracy
+
+Scored once on 2026-12-30, after the prompt was frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| The author's requests | 23 of 24 | 80% to 99% | 0 of 72 runs |
+| Tuned on, for comparison | 161 of 162 | 97% to 100% | 0 of 486 runs |
+
+**This is weaker evidence than the earlier final scores.** The author of the prompt wrote the whole set,
+and there were no requests from the project's owner this time.
+
+**The miss.** "Send the csv to our buyer at S2" wrote the file for S2 in 2 of 3 runs, without saying that
+it can't send it. The user could think that it was sent. It is the same flaw as "Order 60 more
+units" above: a part that can't be done is dropped without a word. The prompt asks for the opposite, and fixing the
+one example in it didn't fix the habit. Nothing in the code catches it, because the check for
+names left out only looks for suppliers and items, and only next to a change.
+
+**What the score misses.** Every reply was read as well. For "If we cut the shelf price of
+FOODS_3_406 by 10%, how much more of it will people buy?", one reply said "The data has no
+price-response information". The other two rightly said that it isn't modeled. M5 has the price of every
+item each week next to its sales, so an effect could be estimated, but this project doesn't do it.
+
+Both are recorded and not fixed, because a fix after the final test would need a new one.
 
 #### Results with supplier minimums, forecast changes and questions
 
