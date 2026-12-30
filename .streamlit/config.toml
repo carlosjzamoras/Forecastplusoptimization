@@ -1,0 +1,17 @@
+[server]
+# Only this computer can open the app. Anyone who can open it can spend money on the API key.
+address = "localhost"
+# Don't ask for an email address in the terminal the first time.
+showEmailPrompt = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+# The chart colors are chosen for a light background.
+base = "light"
+primaryColor = "#257de0"
+
+[client]
+# Hides the Deploy button. The M5 data must not be published.
+toolbarMode = "viewer"

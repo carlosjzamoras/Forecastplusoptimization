@@ -425,6 +425,23 @@ def gain_answer(week, constraints, plan, name):
     return "\n".join(lines)
 
 
+def order_table(week, plan):
+    """Return the order as it is written to a CSV file, with one row for every item.
+
+    `week` has to have the current prices, from with_changes.
+    """
+    return pd.DataFrame(
+        {
+            "week_from": f"{week.date:%Y-%m-%d}",
+            "item_id": week.stock.index,
+            "supplier": week.supplier.to_numpy(),
+            "order_units": plan.orders.to_numpy(),
+            "unit_cost": week.costs["unit_cost"].to_numpy(),
+            "spend": (plan.orders * week.costs["unit_cost"]).round(2).to_numpy(),
+        }
+    )
+
+
 def export_answer(week, constraints, plan, names):
     """Write the orders to a CSV file and return where it is.
 
@@ -440,16 +457,7 @@ def export_answer(week, constraints, plan, names):
                 f"{item} comes from {week.supplier[item]}, not {join_names(suppliers)}, so no file "
                 "was written"
             )
-    table = pd.DataFrame(
-        {
-            "week_from": f"{week.date:%Y-%m-%d}",
-            "item_id": week.stock.index,
-            "supplier": week.supplier.to_numpy(),
-            "order_units": plan.orders.to_numpy(),
-            "unit_cost": week.costs["unit_cost"].to_numpy(),
-            "spend": (plan.orders * week.costs["unit_cost"]).round(2).to_numpy(),
-        }
-    )
+    table = order_table(week, plan)
     if items:
         table = table[table["item_id"].isin(items)]
     else:
