@@ -416,9 +416,9 @@ def gain_answer(week, constraints, plan, name):
             else f"has nothing to gain. Planned cost would change by an estimated {_signed(-gain)}."
         ),
         f"It costs {money(unit_cost)} and sells for {money(price)}. The solver puts "
-        f"the chance that it sells this week at {sells:.0%}. That "
+        f"the chance that it sells this week at {sells:.0%}. If it does, it "
         + (f"earns the margin of {money(margin)}" if margin >= 0 else f"loses {money(-margin)}")
-        + f", and otherwise a cost of {money(costs.loc[name, 'hold_cost'])} to hold it.",
+        + f". If not, holding it costs {money(costs.loc[name, 'hold_cost'])}.",
         pd.DataFrame.from_dict(rows, orient="index").to_string(),
         _forced_unit(week, constraints, plan, name),
     ]
