@@ -689,10 +689,40 @@ Second and third run, both after those changes: 112 of 112 were right in every r
 changes in 672 runs. The true rate could still be as low as 97%, and these are the cases that the prompt was
 tuned on. The prompt was frozen after this.
 
-The new held-out sets have not been scored yet. The owner's requests are again things the
-assistant can't do: a different forecast quantile, the cost of a service level, a CSV file, a price change,
-and the gain from one more unit. So the expected result is that it says so. The author's cases
-cover what it can do, but whoever writes the prompt also knows what it handles.
+##### Final accuracy
+
+Scored once on 2026-12-30, after the prompt was frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| The owner's requests, none of them supported | 8 of 9 | 56% to 98% | 0 of 27 runs |
+| The author's requests, mostly supported | 14 of 14 | 78% to 100% | 0 of 42 runs |
+| Tuned on, for comparison | 112 of 112 | 97% to 100% | 0 of 672 runs |
+
+The two sets measure different things, so they aren't added up. The owner asked for a different
+forecast quantile, the cost of a service level, a CSV file, a price change and the gain from one more
+unit. The assistant can't do any of these, so the expected result, set before the run, was that it
+says so. Three of the nine repeat another one with a real item name. The author's set covers what it
+can do, but whoever writes the prompt also knows what it handles.
+
+**The miss.** "if we meet demand at the 80th quantile what is our expected cost compared to potential loss in
+revenue" was wrong in 1 of 3 runs. It showed the cost and the stockout risk of the current plan, and
+didn't say that it had left out the 80th quantile and the lost revenue.
+
+**What the score misses.** The check for a refusal only looks at the wording, so every reply was read as well.
+Two of the 27 replies to the owner's requests were scored as right but say something untrue. They
+are recorded here and not fixed, because a fix after the final test would need a new one:
+
+- For a price cut on FOODS_3_406, one said "If the price drop is only a cost change, the plan will
+  already reflect it." It won't. The plan uses the latest price in the M5 data, and nothing in the
+  chat can change it.
+- For lost revenue, one said "The data has no revenue or price-loss figures". M5 has selling prices, and
+  the cost of running short is the margin lost on them. The prompt never says so.
+
+Both are claims about how the plan works that the prompt doesn't cover.
+
+Explanations of 11 changes, three each, now with a supplier minimum and forecast changes: 30 passed the
+check on the first try, 3 on the second, and none was replaced by the code's own text.
 
 ### The week being planned
 
