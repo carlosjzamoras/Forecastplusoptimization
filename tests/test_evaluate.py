@@ -28,6 +28,7 @@ from tests.test_agent import FakeLLM
 from tests.test_plan import make_week
 
 CASES = "evals/tune.jsonl"
+FILES = [CASES, "evals/owner.jsonl", "evals/author.jsonl"]
 
 
 def result(expect, reply, *mention):
@@ -187,8 +188,9 @@ def test_the_likely_range_stays_open_at_a_perfect_score():
     assert likely_range(5, 10) == pytest.approx((0.237, 0.763), abs=0.001)
 
 
-def test_every_case_can_be_passed():
-    for case in read_cases(CASES):
+@pytest.mark.parametrize("path", FILES)
+def test_every_case_can_be_passed(path):
+    for case in read_cases(path):
         if len(case.say) > 1:
             continue  # what is in place before the last reply depends on the conversation
         for expected in case.expect:
@@ -199,8 +201,8 @@ def test_every_case_can_be_passed():
             assert score(case, reply, START) == RIGHT, case
 
 
-def test_no_request_is_in_the_set_twice():
-    said = [" ".join(case.say).lower() for case in read_cases(CASES)]
+def test_no_request_is_in_the_sets_twice():
+    said = [" ".join(case.say).lower() for path in FILES for case in read_cases(path)]
     assert len(set(said)) == len(said) >= 100
 
 

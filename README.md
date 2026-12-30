@@ -435,9 +435,25 @@ budget". Nothing changes until you choose: `over` accepts the overrun, `without`
 minimum out, and Enter keeps the current plan. If you accept, every later report says by how much the
 order is over. An overrun that has to grow is asked about again.
 
+The plan doesn't spread overstock over items. Holding cost is the same share of unit cost for
+every item, so once an item is stocked for the highest demand scenario, a dollar more of it costs
+the same as a dollar more of any other. Where the overstock beyond that point lands is therefore an
+arbitrary choice between equally cheap plans. In one run, an item with no order got 126 units. A limit per item, or a holding cost that rises
+with the amount, would spread it.
+
 The smallest overrun leaves no money for the suppliers without a minimum. To keep ordering from them,
 raise the budget by more. If several limits are exceeded, the model minimizes the sum of
 the overruns, each as a share of its limit, because dollars and units can't be added.
+
+Real M5 data, the week from 2016-05-15, budget $1,499.40:
+
+| S1 minimum | Planned cost | Added by the minimum | Overstock from S1 | Demand filled |
+| --- | --- | --- | --- | --- |
+| none | $362.61 | | not shown | 75.4% |
+| $1,200 | $815.70 | $453.09 | 345 units, $645.95 | 48.4% |
+| $1,700, $200.60 over budget | $1,128.70 | $766.09 | 632 units, $1,145.95 | 32.2% |
+
+Both minimums take money from S2 and S3, so the plan has too much of S1's items and runs short of the rest.
 
 ### Forecast changes
 
@@ -551,11 +567,12 @@ A case is one line with what the user types and what should happen:
 is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
 There are 112 cases to tune against. They include the two sets that were held out until the
-first final score below, because their results have been read since. A new held-out set goes in a file of
-its own, and is scored only once the tuning is done:
+first final score below, because their results have been read since. Two new sets are scored only
+once the tuning is done: 9 cases in `evals/owner.jsonl`, from requests that the project's owner wrote, and
+14 in `evals/author.jsonl`, written by the author of the prompt. Another set goes in a file of its own:
 
 ```
-python -m src.evaluate --cases evals/mine.jsonl
+python -m src.evaluate --cases evals/owner.jsonl
 ```
 
 Failures are listed with the worst first:
@@ -666,7 +683,16 @@ What failed:
 | "cap s2 at $300", then "How much did that cost us?" | It showed the orders, not the cost (3 of 3) | A new tool that shows the cost before and after |
 
 The expected answer of the last one changed with the tool: before, it was a reply that points to
-the report. Six cases were added, so the next run has 112.
+the report. Six cases were added, which makes 112.
+
+Second and third run, both after those changes: 112 of 112 were right in every run, with no wrong
+changes in 672 runs. The true rate could still be as low as 97%, and these are the cases that the prompt was
+tuned on. The prompt was frozen after this.
+
+The new held-out sets have not been scored yet. The owner's requests are again things the
+assistant can't do: a different forecast quantile, the cost of a service level, a CSV file, a price change,
+and the gain from one more unit. So the expected result is that it says so. The author's cases
+cover what it can do, but whoever writes the prompt also knows what it handles.
 
 ### The week being planned
 
