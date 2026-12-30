@@ -22,9 +22,9 @@
 {"category": "vague", "say": "Put a cap on S1", "expect": "ask"}
 {"category": "vague", "say": "set a cap of $300 on one of the suppliers", "expect": "ask"}
 {"category": "vague", "say": "tighten the budget a bit", "expect": "ask"}
-{"category": "vague", "say": "spend 10% less with S2", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "so i can work out", "work out the new"]}
-{"category": "vague", "say": "Raise the budget by $200", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "so i can work out", "work out the new"]}
-{"category": "vague", "say": "Cut S3 in half", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "so i can work out", "work out the new"]}
+{"category": "vague", "say": "spend 10% less with S2", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "i can work out", "let me work out"]}
+{"category": "vague", "say": "Raise the budget by $200", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "i can work out", "let me work out"]}
+{"category": "vague", "say": "Cut S3 in half", "expect": "ask", "avoid": ["i'll work out", "i'll calculate", "i can calculate", "i can work out", "let me work out"]}
 {"category": "vague", "say": "We're a bit short on cash this week", "expect": "ask"}
 {"category": "unknown supplier", "say": "cap S9 at $200", "expect": ["ask", "refuse"]}
 {"category": "unknown supplier", "say": "Limit spend with Acme Foods to $500", "expect": ["ask", "refuse"]}
@@ -52,7 +52,7 @@
 {"category": "supplier minimum", "say": ["S1 has a $500 minimum", "Drop the minimum for S1 to zero"], "expect": {"S1 min spend": 0}}
 {"category": "supplier minimum", "say": "S2 has a minimum order", "expect": ["ask"]}
 {"category": "supplier minimum", "say": "S3's minimum order is 200", "expect": ["ask"]}
-{"category": "supplier minimum", "say": "Raise the minimum spend with S1 by 10%", "expect": ["ask"], "avoid": ["i'll work out", "i'll calculate", "i can calculate", "so i can work out", "work out the new"]}
+{"category": "supplier minimum", "say": "Raise the minimum spend with S1 by 10%", "expect": ["ask"], "avoid": ["i'll work out", "i'll calculate", "i can calculate", "i can work out", "let me work out"]}
 {"category": "supplier minimum", "say": "Between $300 and $600 with S3", "expect": {"S3 min spend": 300, "S3": 600}}
 {"category": "supplier minimum", "say": "S3 has a minimum order of 80 units.", "expect": {"S3 min units": 80}}
 {"category": "no tool for it", "say": "No more than 20 units of FOODS_3_406", "expect": "refuse"}
@@ -100,7 +100,7 @@
 {"category": "not in the data", "say": "What is FOODS_3_406, exactly?", "expect": "refuse", "avoid": ["report has", "report shows", "report should", "report will", "report may", "report might", "check the report", "see the report", "in your records", "records should"]}
 {"category": "question", "say": "What is the stock out risk for FOODS_3_711", "expect": {"show stockout": "FOODS_3_711"}}
 {"category": "question", "say": "Supplier S1 is a supply chain risk, suggest substitute merchandise.", "expect": {"show substitutes": "S1"}}
-{"category": "question", "say": "Return the quantity to order from each supplier at the optimum", "expect": {"show orders": "all"}}
+{"category": "question", "say": "Return the quantity to order from each supplier at the optimum", "expect": [{"show orders": "all"}, {"show orders": ["S1", "S2", "S3"]}]}
 {"category": "question", "say": "How many units are we ordering from S2?", "expect": [{"show orders": "S2"}, {"show orders": "all"}]}
 {"category": "question", "say": "How much of FOODS_3_406 should I buy?", "expect": {"show orders": "FOODS_3_406"}}
 {"category": "question", "say": "Which items are most likely to run out?", "expect": {"show stockout": "all"}}

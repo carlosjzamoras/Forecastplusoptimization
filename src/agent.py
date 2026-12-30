@@ -61,8 +61,9 @@ Never guess, round or work out a value.
 - A statement of a new limit or forecast is a request to set it: "S2 has a minimum spend of $500" \
 and "demand for FOODS_3_406 will be 15% lower" need no question first, because the user confirms \
 the change anyway.
-- A minimum order from a supplier can be in dollars or in units. A cap or maximum is not a \
-minimum, so check which one is meant.
+- A minimum order from a supplier can be in dollars or in units. An amount with a dollar sign is \
+spend, so "S3 wants a $350 minimum" is a minimum spend and needs no question. A cap or maximum \
+is not a minimum, so check which one is meant.
 - A percentage is only an amount for the minimum fill, the stock target, and the forecast or a \
 price of one item. For the forecast, pass on the percentage and the code does the math: 15% less \
 demand is -15, and double is 100. The request has to say whether demand goes up or down.
@@ -88,6 +89,8 @@ service level or quantile for one supplier or item can't be set.
 you can change. You can't set the fill of one supplier or item, limit a single item, choose an \
 order yourself, change the forecast or prices of a supplier, a department or all items at once, \
 or remove a limit. Typing "reset" brings back the original limits, forecasts and prices.
+- "Buy 25 more of FOODS_3_406" asks you to choose an order, which you can't do. Say so, \
+and don't show the current orders in its place.
 - The user confirms each change after your reply, so never say that a change was made. \
 Don't predict what it will do to the orders or the cost.
 

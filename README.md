@@ -484,6 +484,20 @@ meets the target, with the spend, the cost of leftover stock, lost sales in unit
 and the margin in it. The margin is the part to compare with the cost of leftover stock. The rest of the lost
 revenue is what the missing units would have cost to buy.
 
+Real M5 data, the week from 2016-05-15, budget $1,499.40 and 963 units:
+
+| | Current plan | 80th quantile | 90th quantile |
+| --- | --- | --- | --- |
+| Units | 962 | 1,512 | 1,838 |
+| Spend | $1,499.40 | $2,321.28 | $2,830.14 |
+| Over the budget by | | $821.88 | $1,330.74 |
+| Planned cost | $362.61 | $281.89 | $341.83 |
+| Demand filled | 75.4% | 92.6% | 96.2% |
+
+At the 80th quantile, lost revenue falls from $787.13 to $266.74. The margin in it falls by $208.13,
+and leftover stock costs $127.41 more, so planned cost falls by $80.72. The 90th costs more
+than the 80th, because the extra stock costs more to hold than the margin it saves.
+
 ### Price changes
 
 A change is in dollars, in percent or a new price, and starts from the price in the data. A second
@@ -499,12 +513,19 @@ unless the request says that it is the selling price. The confirmation shows whi
   raises a price, because the margin lost on a missed sale is smaller. The report therefore adds the
   expected profit before and after: the margin on expected sales, minus the cost of leftover stock.
 
+On the real data, a $2 higher unit cost for FOODS_3_406 takes it from $0.48 to $2.48 while it sells
+for $0.80, so its order goes from 78 to 0. Planned cost falls from $362.61 to $346.76 and expected
+profit falls from $949.78 to $938.38. A $2 cut is refused, because the item costs less than that.
+
 ### One more unit
 
 For one item, the answer shows how planned cost changes with a slightly smaller or larger order. If
 the budget is used up, one more unit has to replace something else, so the problem is solved
 again with that unit forced in, and the answer says which orders it changes. In the best plan, that never
 lowers planned cost. A shadow price would be quicker, but it is for fractions of a unit.
+
+On the real data, one more unit of FOODS_3_406 is worth $0.17 on its own. Fitting it into the
+limits changes 12 other orders, and planned cost then rises by $0.01.
 
 Without an item, it lists where one more unit is worth the most if there were room for it. With a
 minimum fill in place, what the unit would replace isn't worked out, because that can take minutes.
@@ -731,7 +752,20 @@ isn't there. The first three were fixed during tuning.
 
 #### Results with quantiles, prices, one more unit and CSV
 
-Not measured yet. The scores below are for the version before these were added.
+First run, Claude Haiku 5.5 on 2026-12-30, 162 cases with three runs each: 157 were right in every
+run (97%, and the true rate could be 93% to 99%), and none of the 486 runs led to a wrong change. It
+cost $0.27. All 36 cases for the new requests were right in every run. What failed:
+
+| Request | What happened | What changed |
+| --- | --- | --- |
+| "Order 60 more units of HOUSEHOLD_1_151" | It showed the current orders and didn't say that it can't set one (1 of 3 runs) | The prompt: say so, and don't show the orders instead |
+| "S1 has a $500 minimum. Show me the quantity from each supplier after that." | It asked whether $500 was dollars or units (1 of 3) | The prompt: a dollar sign means spend |
+| "S1 has a $500 minimum", then "Drop the minimum for S1 to zero" | It asked the same in the first step, and then set both minimums to zero (2 of 3) | The same |
+| "Return the quantity to order from each supplier at the optimum" | It showed the three suppliers one by one (1 of 3) | The expected result: that is accepted too |
+| "Raise the minimum spend with S1 by 10%" | It said "I can't work out the new figure" and asked for the amount (1 of 3) | The check, which rejected the words "work out the new" |
+
+The last two were good replies, so those are changes to the test and not to the assistant. These changes
+haven't been measured yet.
 
 #### Results with supplier minimums, forecast changes and questions
 
