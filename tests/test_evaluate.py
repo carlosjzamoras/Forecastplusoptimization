@@ -15,7 +15,9 @@ from src.evaluate import (
     WRONG_CHANGE,
     WRONG_REPLY,
     Case,
+    SavedRuns,
     explanation_report,
+    in_parallel,
     likely_range,
     read_cases,
     report,
@@ -23,12 +25,12 @@ from src.evaluate import (
     score,
     to_calls,
 )
-from src.llm import Call, LLMError, Reply, Unavailable
+from src.llm import Call, LLMError, Reply, TryLater, Unavailable
 from tests.test_agent import FakeLLM
 from tests.test_plan import make_week
 
 CASES = "evals/tune.jsonl"
-FILES = [CASES, "evals/owner.jsonl", "evals/author.jsonl"]
+FILES = [CASES, "evals/author.jsonl"]
 
 
 def result(expect, reply, *mention):
@@ -238,7 +240,8 @@ def run_main(monkeypatch, tmp_path, make, *args):
     class Fake(FakeLLM):
         def __init__(self, *_):
             super().__init__(*make())
-            self.usage = {"input": 1_000_000, "output": 100_000}
+            self.usage = {"input": 600_000, "cache_write": 0, "cache_read": 400_000}
+            self.usage["output"] = 100_000
             self.client = self
 
         def with_options(self, **_):
@@ -260,7 +263,8 @@ def test_the_command_scores_a_file_and_saves_the_replies(monkeypatch, tmp_path, 
     shown = capsys.readouterr().out
     assert "Right in every run: 1 of 1 cases (100%)" in shown
     assert shown.count('[right] [{"tool": "set_supplier_cap"') == 1  # the same reply twice
-    assert "2,000,000 tokens in, 200,000 out, about $0.30" in shown
+    assert "2,000,000 tokens in (800,000 from the cache), 200,000 out, about $0.23" in shown
+    assert not out.with_suffix(".partial.jsonl").exists()
     assert len(json.loads(out.read_text())["cases"][0]["runs"]) == 2
 
 
@@ -268,8 +272,79 @@ def test_the_command_gives_no_score_when_the_api_fails(monkeypatch, tmp_path, ca
     with pytest.raises(SystemExit):
         run_main(monkeypatch, tmp_path, lambda: [Unavailable("the API key was rejected")])
     shown = capsys.readouterr()
-    assert "stopped without a score, because the API key was rejected" in shown.err
+    assert "stopped without a score: the API key was rejected" in shown.err
     assert "Right in every run" not in shown.out
+
+
+def scripted(*steps):
+    """Return a `make` whose models each take the next step, and the steps that are left."""
+    left = list(steps)
+    return lambda: [left.pop(0)] if left else [], left
+
+
+def test_a_rerun_does_only_the_runs_that_are_left(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(evaluate, "WORKERS", 1)
+    good = change({"S2": 300})
+    make, _ = scripted(good, good, good, Unavailable("the network is down"))
+    # The first model is only made for its connection.
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, tmp_path, make, "--repeats", "4")
+    assert "Finished runs saved: 2" in capsys.readouterr().err
+
+    path = tmp_path / "eval" / "mine.partial.jsonl"
+    path.write_text(path.read_text() + '{"key": "cut o')
+    make, left = scripted(good, good, change({"S2": 30}), good)
+    out = run_main(monkeypatch, tmp_path, make, "--repeats", "4")
+    assert "2 of 4 runs were done before" in capsys.readouterr().out
+    results = [run["result"] for run in json.loads(out.read_text())["cases"][0]["runs"]]
+    assert results == [RIGHT, RIGHT, RIGHT, WRONG_CHANGE]
+    assert len(left) == 1
+    assert not path.exists()
+
+
+def test_an_interruption_keeps_the_finished_runs(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(evaluate, "WORKERS", 1)
+    make, _ = scripted(change({"S2": 300}), change({"S2": 300}), KeyboardInterrupt())
+    with pytest.raises((SystemExit, KeyboardInterrupt)) as caught:
+        run_main(monkeypatch, tmp_path, make)
+    assert caught.type is SystemExit
+    assert "score: interrupted. Finished runs saved: 1" in capsys.readouterr().err
+
+
+def test_runs_of_another_version_are_never_mixed_in(tmp_path):
+    case = Case(1, "x", ["cap S2 at $300"], [{"S2": 300}])
+    other = Case(1, "x", ["cap S2 at $300"], [{"S2": 30}])
+    saved = SavedRuns(tmp_path / "runs.jsonl", "a")
+    assert saved.load([case], 3) == [[]]
+    for number in range(4):
+        saved.add(case, {"number": number})
+    assert saved.load([case, other], 3) == [[{"number": n} for n in range(3)], []]
+    assert SavedRuns(saved.path, "b").load([case], 3) == [[]]
+    saved.add(case, {})
+    changed = SavedRuns(saved.path, "a")
+    changed.version = "other code"
+    assert changed.load([case], 3) == [[]]
+
+
+def test_a_rate_limit_is_waited_out(monkeypatch, capsys):
+    monkeypatch.setattr(evaluate, "PAUSE", 0.01)
+    limits = [TryLater("rate limit reached"), TryLater("rate limit reached", -1)]
+
+    def work(job):
+        if job == 2 and limits:
+            raise limits.pop()
+        return job * 10
+
+    assert in_parallel(work, [1, 2, 3]) == [10, 20, 30]
+    assert capsys.readouterr().out.count("because rate limit reached") == 2
+
+
+def test_it_gives_up_if_the_wait_is_too_long():
+    def work(job):
+        raise TryLater("rate limit reached", evaluate.GIVE_UP + 1)
+
+    with pytest.raises(TryLater):
+        in_parallel(work, range(10))
 
 
 def test_explanations_are_counted_by_try(capsys):

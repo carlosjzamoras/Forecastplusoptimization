@@ -20,14 +20,22 @@ from src.explain import build_facts, explain, plain_text
 from src.llm import MODEL, Claude, LLMError
 from src.optimize import Infeasible
 from src.plan import (
+    DOLLARS,
+    NEW_PRICE,
+    PERCENT,
+    SELLING_PRICE,
     SUPPLIERS,
+    UNIT_COST,
     MinimumClash,
     add_week_options,
     change_report,
     change_text,
+    check_quantile,
     clash_report,
+    current_costs,
     join_names,
     minimum_names,
+    ordinal,
     overruns,
     percent,
     plan_report,
@@ -35,8 +43,9 @@ from src.plan import (
     read_week,
     solve,
     spend_by_supplier,
+    target_orders,
     units_by_supplier,
-    with_forecast,
+    with_changes,
 )
 
 SYSTEM = f"""You turn requests about a store's weekly order into tool calls.
@@ -52,11 +61,20 @@ Never guess, round or work out a value.
 - A statement of a new limit or forecast is a request to set it: "S2 has a minimum spend of $500" \
 and "demand for FOODS_3_406 will be 15% lower" need no question first, because the user confirms \
 the change anyway.
-- A minimum order from a supplier can be in dollars or in units. A cap or maximum is not a \
-minimum, so check which one is meant.
-- A percentage is only an amount for the minimum fill and for the forecast of one item. For the \
-forecast, pass on the percentage and the code does the math: 15% less demand is -15, and double \
-is 100. The request has to say whether demand goes up or down.
+- A minimum order from a supplier can be in dollars or in units. An amount with a dollar sign is \
+spend, so "S3 wants a $350 minimum" is a minimum spend and needs no question. A cap or maximum \
+is not a minimum, so check which one is meant.
+- A percentage is only an amount for the minimum fill, the stock target, and the forecast or a \
+price of one item. For the forecast, pass on the percentage and the code does the math: 15% less \
+demand is -15, and double is 100. The request has to say whether demand goes up or down.
+- A quantile or percentile of demand is a stock target for every item, set with \
+set_stock_target: "change the forecast to the 90th quantile" or "plan for P90" is 0.9. A service \
+level or fill rate is the minimum fill instead. A question about what a quantile would cost or \
+lose, or an "if" about one, changes nothing: call show_target_cost.
+- For a price change of one item, call set_price with the amount as given and the code does the \
+math: up $2 is 2 in dollars, down $2 is -2 in dollars, 10% cheaper is -10 in percent, "now $3.50" \
+is 3.5 as new_price. It is unit_cost, what we pay the supplier, unless the user says that it is \
+the selling, retail or shelf price or what customers pay. If the item isn't named, ask which one.
 - For any other limit, a relative amount such as "10% less" or "$200 more" isn't enough. Ask for \
 the new amount itself. Never offer to work it out, because you can't see the current values.
 - If something is missing or unclear, ask one short question instead of calling a tool.
@@ -64,18 +82,24 @@ the new amount itself. Never offer to work it out, because you can't see the cur
 - If any part of a request can't be done or is unclear, call no tool at all, not even for the \
 other parts. Say which part it is, and ask whether to go ahead with the rest.
 - Never use another limit in place of the one asked for. The minimum fill is only for all \
-items together, so a fill rate or service level for one supplier or item can't be set.
+items together, and the stock target only for every item at the same quantile, so a fill rate, \
+service level or quantile for one supplier or item can't be set.
 - Pass on zero, negative and very large amounts as they are. The code checks them.
 - If the supplier doesn't exist, or no tool can do what is asked, say so and say what \
 you can change. You can't set the fill of one supplier or item, limit a single item, choose an \
-order yourself, change the forecast of a supplier, a department or all items at once, or remove \
-a limit. Typing "reset" brings back the original limits and forecasts.
+order yourself, change the forecast or prices of a supplier, a department or all items at once, \
+or remove a limit. Typing "reset" brings back the original limits, forecasts and prices.
+- "Buy 25 more of FOODS_3_406" asks you to choose an order, which you can't do. Say so, \
+and don't show the current orders in its place.
 - The user confirms each change after your reply, so never say that a change was made. \
 Don't predict what it will do to the orders or the cost.
 
 Questions:
 - For how much to order, from a supplier or of an item, call show_orders. For the risk of running \
-out, call show_stockout_risk. For what the plan or the last change costs, call show_cost. \
+out, call show_stockout_risk. For what the plan or the last change costs, or the revenue it is \
+expected to lose, call show_cost. For what one more unit of an item is worth, or a sensitivity \
+analysis of an item, call show_unit_gain. For a CSV or a file of the orders, call export_orders \
+with every supplier and item named, or {ALL} if none is. \
 For replacements or alternatives, call show_substitutes. A statement \
 that a supplier is risky changes nothing by itself.
 - The code shows the answer to the user but not to you, so don't state any figure from it.
@@ -84,6 +108,8 @@ questions are answered after the changes.
 - After each change, the user sees a report with the planned cost, the total spend and units, the \
 share of demand filled, the units and spend for each supplier, and the largest order changes, \
 each before and after. You don't see it. Refer to the report only for those figures.
+- The plan uses the selling prices in the data, assumes that a unit costs 60% of that, and counts \
+the margin on lost sales as a cost. It knows of no other price change until set_price is confirmed.
 - Lead times, past orders, past spend, stock in earlier weeks, and product names or descriptions \
 aren't in the data at all. If asked for one, say that it isn't in the data. Never say or suggest \
 that the report or another record has it, and don't show something else in its place.
@@ -150,6 +176,30 @@ TOOLS = [
         percent={"type": "number", "description": "-15 for 15% less demand, 10 for 10% more"},
     ),
     _tool(
+        "set_stock_target",
+        "Stock every item for a quantile of its own demand, such as the 90th. It is met even if "
+        "that takes more than the budget, and the user is asked first. 0 removes it.",
+        quantile={"type": "number", "description": "0.9 for the 90th quantile or percentile"},
+    ),
+    _tool(
+        "set_price",
+        "Change what one item costs to buy, or what it sells for. The change is from the price in "
+        "the data and replaces an earlier change to the same price. 0 dollars removes it.",
+        item_id={"type": "string", "description": "The item as the user named it"},
+        price={
+            "type": "string",
+            "enum": [UNIT_COST, SELLING_PRICE],
+            "description": "unit_cost is what the supplier charges, selling_price what "
+            "customers pay",
+        },
+        amount={"type": "number", "description": "2 for $2 more, -2 for $2 less, 10 for 10% more"},
+        amount_in={
+            "type": "string",
+            "enum": [DOLLARS, PERCENT, NEW_PRICE],
+            "description": "new_price if the amount is the new price itself and not a change",
+        },
+    ),
+    _tool(
         "show_orders",
         "Show how many units to order and what they cost in the current plan: totals for "
         "each supplier, or the items of one supplier, or one item.",
@@ -158,7 +208,8 @@ TOOLS = [
     _tool(
         "show_cost",
         "Show the planned cost and total spend of the current plan, next to the plan before the "
-        "last change and the original plan. Answers questions such as how much a change cost.",
+        "last change and the original plan, and the revenue it is expected to lose. "
+        "Answers questions such as how much a change cost.",
     ),
     _tool(
         "show_stockout_risk",
@@ -172,12 +223,37 @@ TOOLS = [
         "item or for the main items of one supplier.",
         about={"type": "string", "description": "A supplier or an item, as the user named it"},
     ),
+    _tool(
+        "show_target_cost",
+        "Compare the current plan with one that stocks every item for a quantile of its demand: "
+        "spend, cost of leftover stock, lost revenue and lost margin. Changes nothing.",
+        quantile={"type": "number", "description": "0.8 for the 80th quantile"},
+    ),
+    _tool(
+        "show_unit_gain",
+        "Show what one more unit of an item is worth: how planned cost changes with a slightly "
+        "smaller or larger order, and which orders it would replace.",
+        about={"type": "string", "description": f"An item, a supplier, or {ALL} for the top items"},
+    ),
+    _tool(
+        "export_orders",
+        "Write the units to order to a CSV file, with the supplier of each item.",
+        names={
+            "type": "array",
+            "items": {"type": "string"},
+            "description": f"Each supplier and item to include, or {ALL}. With both, only those "
+            "items are written, and they have to come from those suppliers",
+        },
+    ),
 ]
 QUESTIONS = {
     "show_orders": "orders",
     "show_cost": "cost",
     "show_stockout_risk": "stockout",
     "show_substitutes": "substitutes",
+    "show_target_cost": "target",
+    "show_unit_gain": "gain",
+    "export_orders": "export",
 }
 ARGUMENTS = {tool["name"]: set(tool["input_schema"]["properties"]) for tool in TOOLS}
 
@@ -201,7 +277,10 @@ def split_calls(calls):
 
 
 def read_questions(calls, items):
-    """Return a (question, name) pair for each call that asks, or raise ValueError."""
+    """Return a pair for each call that asks, or raise ValueError.
+
+    It is the question and what it is about: a name, a quantile, or a tuple of names for a file.
+    """
     found = []
     for call in calls:
         needed = ARGUMENTS[call.name]
@@ -209,6 +288,18 @@ def read_questions(calls, items):
             raise ValueError(f"{call.name} needs {', '.join(needed) or 'no arguments'}")
         if not needed:
             found.append((QUESTIONS[call.name], ALL))
+            continue
+        if call.name == "show_target_cost":
+            quantile = _number(call.arguments["quantile"], "The quantile")
+            check_quantile(quantile)
+            found.append((QUESTIONS[call.name], quantile))
+            continue
+        if call.name == "export_orders":
+            names = call.arguments["names"]
+            if not isinstance(names, list) or not names:
+                raise ValueError("Name the suppliers or items to export, or all")
+            chosen = tuple(sorted({about(name, items) for name in names}))
+            found.append((QUESTIONS[call.name], chosen))
             continue
         name = about(call.arguments["about"], items)
         if call.name == "show_substitutes" and name == ALL:
@@ -218,7 +309,7 @@ def read_questions(calls, items):
 
 
 def _with(changes, name, value):
-    """Return the changes with one more, or without it if the value is 0."""
+    """Return the changes with one more, or without it if the value is 0 or None."""
     others = {key: old for key, old in changes.items() if key != name}
     return {**others, name: value} if value else others
 
@@ -240,9 +331,10 @@ def apply_calls(calls, constraints, items=()):
         if "supplier_id" in arguments and supplier not in SUPPLIERS:
             raise ValueError(f"Unknown supplier {supplier}, use {', '.join(SUPPLIERS)}")
         item = find_name(arguments["item_id"], items) if "item_id" in arguments else None
-        if (call.name, supplier, item) in seen:
+        key = call.name, supplier, item, arguments.get("price")
+        if key in seen:
             raise ValueError("The same limit was set twice in one request")
-        seen.add((call.name, supplier, item))
+        seen.add(key)
         if call.name == "set_supplier_cap":
             cap = _amount(arguments["max_spend"], f"The cap for {supplier}")
             constraints = constraints.with_cap(supplier, cap)
@@ -270,6 +362,21 @@ def apply_calls(calls, constraints, items=()):
                 raise ValueError(f"The forecast for {item} can't fall by more than 100%")
             changes = _with(constraints.forecast_changes, item, percent)
             constraints = replace(constraints, forecast_changes=changes)
+        elif call.name == "set_stock_target":
+            quantile = _amount(arguments["quantile"], "The quantile")
+            if quantile:
+                check_quantile(quantile)
+            constraints = replace(constraints, quantile=quantile or None)
+        elif call.name == "set_price":
+            which, unit = arguments["price"], arguments["amount_in"]
+            if which not in (UNIT_COST, SELLING_PRICE) or unit not in (DOLLARS, PERCENT, NEW_PRICE):
+                raise ValueError(f"There is no price {which} in {unit}")
+            amount = _number(arguments["amount"], f"The price change for {item}")
+            if unit == NEW_PRICE and amount <= 0:
+                raise ValueError(f"The new price of {item} must be above zero, got {amount:,}")
+            change = (amount, unit) if amount else None
+            changes = _with(constraints.price_changes, (item, which), change)
+            constraints = replace(constraints, price_changes=changes)
         else:
             capacity = _amount(arguments["max_units"], "The capacity")
             constraints = replace(constraints, capacity=capacity)
@@ -286,10 +393,11 @@ def names_left_out(text, calls):
     about one supplier. This doesn't rely on the model, so it catches both.
     """
     used = {
-        str(value).upper()
+        str(name).upper()
         for call in calls
         for key, value in call.arguments.items()
-        if key in ("supplier_id", "item_id", "about")
+        if key in ("supplier_id", "item_id", "about", "names")
+        for name in (value if isinstance(value, list) else [value])
     }
     names = dict.fromkeys(name.upper() for name in NAMES.findall(text))
     return [name for name in names if name not in used]
@@ -297,7 +405,7 @@ def names_left_out(text, calls):
 
 def describe_change(week, orders, old, new):
     """Return one line per change, next to what the current plan uses."""
-    week = with_forecast(week, old)
+    week = with_changes(week, old)
     spend, count = spend_by_supplier(week, orders), units_by_supplier(week, orders)
 
     def line(what, before, after, now, text):
@@ -334,7 +442,32 @@ def describe_change(week, orders, old, new):
                     f"  {what} {name}, even if it means overstock: {before} -> {after} "
                     f"(the current plan has {text(used[name])})"
                 )
-    demand = [with_forecast(week, limits).demand.mean(axis=1) for limits in (old, new)]
+    if new.quantile != old.quantile:
+        before, after = (
+            "none" if share is None else f"the {ordinal(share)} quantile of its demand"
+            for share in (old.quantile, new.quantile)
+        )
+        note = ""
+        if new.quantile is not None:
+            met = (orders >= target_orders(week, new)).sum()
+            note = f" (the current plan reaches it for {met} of {len(orders)} items)"
+        lines.append(f"  Stock target for every item: {before} -> {after}{note}")
+    costs = [current_costs(week, limits) for limits in (old, new)]
+    for item, which in sorted({*old.price_changes, *new.price_changes}):
+        column = "unit_cost" if which == UNIT_COST else "price"
+        before, after = (table.loc[item, column] for table in costs)
+        if before == after:
+            continue
+        now = costs[1].loc[item]
+        who = f"What {week.supplier[item]} charges for"
+        note = f"it sells for {money(now['price'])}"
+        if which == SELLING_PRICE:
+            who = "What customers pay for"
+            note = f"it costs {money(now['unit_cost'])}, and expected demand stays the same"
+        if now["loss_cost"] > 0:
+            note += f", so each unit sold would lose {money(now['loss_cost'])}"
+        lines.append(f"  {who} {item}: {money(before)} -> {money(after)} a unit ({note})")
+    demand = [with_changes(week, limits).demand.mean(axis=1) for limits in (old, new)]
     for item in sorted({*old.forecast_changes, *new.forecast_changes}):
         was, now = (limits.forecast_changes.get(item) for limits in (old, new))
         if was != now:
@@ -366,15 +499,26 @@ def show_explanation(week, llm, request, before, after, old, new, show):
 
 
 def leave_out_minimums(wanted, current):
-    """Return the wanted limits with the earlier minimums, or with none if those are the same."""
-    old = replace(wanted, min_spend=current.min_spend, min_units=current.min_units, over={})
-    same = (old.min_spend, old.min_units) == (wanted.min_spend, wanted.min_units)
-    return wanted.without_minimums() if same else old
+    """Return the wanted limits with the earlier minimums, or with none if those are the same.
+
+    The stock target counts as one of them.
+    """
+    old = replace(
+        wanted,
+        min_spend=current.min_spend,
+        min_units=current.min_units,
+        quantile=current.quantile,
+        over={},
+    )
+    if minimum_names(old) != minimum_names(wanted):
+        return old
+    return replace(wanted, min_spend={}, min_units={}, quantile=None, over={})
 
 
 def settle_minimums(week, wanted, current, plan, read, show):
-    """Solve, and let the user choose what gives way if a supplier minimum doesn't fit.
+    """Solve, and let the user choose what gives way if a minimum doesn't fit.
 
+    The stock target counts as one.
     Return the limits that were agreed and their plan, or None if the user wants neither.
     An overrun agreed to earlier isn't asked about again, unless it has to grow.
     """
@@ -432,18 +576,19 @@ def change_plan(week, llm, text, calls, wanted, constraints, plan, read, show):
         return constraints, plan, (f"The solver failed: {error}", True)
     if settled is None:
         show("Nothing changed.")
-        return constraints, plan, ("The minimum didn't fit, so the user changed nothing.", False)
+        outcome = "It didn't fit in the limits, so the user changed nothing."
+        return constraints, plan, (outcome, False)
     agreed, after = settled
     if agreed == constraints:
-        show("Without that minimum, nothing changes.")
-        return constraints, plan, ("The minimum didn't fit and was left out.", False)
+        show("Without that, nothing changes.")
+        return constraints, plan, ("It didn't fit in the limits and was left out.", False)
     outcome = "The user confirmed, and the new limits are in place."
     if agreed.over:
         exceeded = [f"{name} by {much}" for name, _, much in overruns(agreed, agreed.over)]
         outcome += f" The user agreed to go over {join_names(exceeded)}."
-    if (agreed.min_spend, agreed.min_units) != (wanted.min_spend, wanted.min_units):
-        outcome += " A supplier minimum didn't fit and was left out."
-    show("\n" + change_report(week, plan, after, agreed))
+    if minimum_names(agreed) != minimum_names(wanted):
+        outcome += " A minimum or stock target didn't fit and was left out."
+    show("\n" + change_report(week, plan, after, agreed, old=constraints))
     show_explanation(week, llm, text, plan, after, constraints, agreed, show)
     return agreed, after, (outcome, False)
 
@@ -491,6 +636,7 @@ def chat(week, llm, read=input, show=print):
         try:
             wanted = apply_calls(changes, constraints, items)
             questions = read_questions(asks, items)
+            current_costs(week, wanted)  # a price can't fall to zero or below
         except ValueError as error:
             llm.answer(reply.calls, f"Rejected: {error}", is_error=True)
             show(f"{error}. The plan hasn't changed.")
@@ -512,13 +658,16 @@ def chat(week, llm, read=input, show=print):
                 previous = earlier
         if questions:
             if constraints != week.limits:
-                show("\nWith the limits and forecasts you confirmed:")
+                show("\nWith the changes you confirmed:")
             for question, name in questions:
                 if question == "cost":
                     first = week.limits, original
                     text = cost_answer(week, (constraints, plan), previous, first)
                 else:
-                    text = answer(question, week, constraints, plan, name)
+                    try:
+                        text = answer(question, week, constraints, plan, name)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        text = f"No answer: {error}."
                 show("\n" + text)
             outcome = f"{outcome} The user has seen the answers. You haven't.".strip()
         llm.answer(reply.calls, outcome, is_error=failed)

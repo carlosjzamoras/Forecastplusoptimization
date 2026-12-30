@@ -23,7 +23,7 @@ from src.plan import (
     planned_fill,
     solve,
     spend_by_supplier,
-    with_forecast,
+    with_changes,
 )
 from src.simulate import OPTIMIZER, run
 from tests.test_optimize import problem_forecasts
@@ -213,7 +213,7 @@ def test_the_cost_of_a_minimum_leaves_out_the_forecast_change():
     dollars = round(1.5 * spend_by_supplier(week, before.orders)["S1"], 2)
     after = solve(week, replace(changed, min_spend={"S1": dollars}), before.orders)
     added = after.expected_cost - solve(week, changed).expected_cost
-    assert minimums_cost(with_forecast(week, changed), after) == pytest.approx(added)
+    assert minimums_cost(with_changes(week, changed), after) == pytest.approx(added)
     assert added != pytest.approx(after.expected_cost - before.expected_cost)
 
 
@@ -258,11 +258,11 @@ def test_a_forecast_change_moves_one_item_and_does_not_add_up():
     week = make_week()
     item = week.demand.mean(axis=1).idxmax()
     limits = replace(week.limits, forecast_changes={item: -50})
-    lower = with_forecast(week, limits)
+    lower = with_changes(week, limits)
     assert lower.demand.loc[item].mean() == pytest.approx(week.demand.loc[item].mean() / 2, rel=0.1)
     assert lower.demand.drop(item).equals(week.demand.drop(item))
-    assert with_forecast(lower, limits).demand.equals(lower.demand)
-    assert with_forecast(lower, week.limits).demand.equals(week.demand)
+    assert with_changes(lower, limits).demand.equals(lower.demand)
+    assert with_changes(lower, week.limits).demand.equals(week.demand)
     before = solve(week, week.limits)
     after = solve(week, limits, before.orders)
     assert after.orders[item] < before.orders[item]

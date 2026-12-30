@@ -39,3 +39,8 @@ jobs:
           python -m src.answers orders --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
           python -m src.answers stockout --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
           python -m src.answers substitutes S1 --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+          python -m src.answers target 0.8 --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+          python -m src.answers gain --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+          python -m src.answers export --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
+      - name: Plan for a quantile on the synthetic sample
+        run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --quantile 0.9 --go-over

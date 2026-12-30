@@ -132,7 +132,11 @@ def test_the_filled_in_text_reads_well():
         ("{spend_S2} and but so {spend_S1}.", "aren't joined"),
         ("{spend_S9}.", "no fact called {spend_S9}"),
         ("{planned_cost}.", "{planned_cost} is used more than once"),
-        ("{spend_S1}, {spend_S2}, {total_units}, {shortage_cost}, {demand_filled}.", "7 facts"),
+        (
+            "{spend_S1}, {spend_S2}, {total_units}, {shortage_cost}, {demand_filled}, "
+            "{units_FOODS_3_406}.",
+            "8 facts",
+        ),
     ],
 )
 def test_text_that_cannot_be_trusted_or_read_is_rejected(extra, problem):

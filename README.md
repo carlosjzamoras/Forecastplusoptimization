@@ -385,6 +385,8 @@ What it can change:
 | The share of demand to cover | `fill at least 80% of demand` |
 | The least to order from one supplier, in dollars or units | `S1 has a minimum spend of $500` |
 | The forecast of one item, by a percentage | `we expect 15% less demand for FOODS_3_406` |
+| The quantile of demand to stock every item for | `change the forecast to the 90th quantile` |
+| What one item costs to buy or sells for | `the unit price of FOODS_3_406 has increased by $2` |
 
 What it can answer about the current plan, without a confirmation because nothing changes:
 
@@ -394,6 +396,9 @@ What it can answer about the current plan, without a confirmation because nothin
 | Stockout risk | `what is the stockout risk for FOODS_3_711?` |
 | Planned cost and spend, before and after | `how much did that cost us?` |
 | Possible substitutes | `S1 is a supply risk, suggest substitutes` |
+| Cost against lost revenue at a quantile | `if we meet demand at the 80th quantile, what does it cost against the revenue we lose?` |
+| What one more unit is worth | `how much is there to gain from one more unit of FOODS_3_406?` |
+| A CSV file of the orders | `export the order for S1 to a csv` |
 
 `src/answers.py` computes these answers and Claude never sees them. One message can hold changes
 and questions, and the questions are then answered for the new plan. Lead times, past stock,
@@ -412,7 +417,7 @@ $300.00". Claude picks the ones that matter and joins them by name:
 ```
 
 The model may only write names, commas, periods and joining words such as "because" and "while".
-The code rejects anything else, a name that isn't on the list, or more than six facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
+The code rejects anything else, a name that isn't on the list, or more than seven facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
 its own, built from the same facts, and says so.
 
 ### Supplier minimums
@@ -462,6 +467,76 @@ second change to the same item replaces the first. The confirmation shows expect
 after. The report also gives what the current orders would cost under the new forecast, because
 the planned cost changes for two reasons: demand is different, and so are the orders.
 
+### Stock for a quantile
+
+`change the forecast to the 90th quantile` sets a stock target: for every item, the stock plus the
+order has to cover the 90th quantile of its own demand. The model forecasts the 80th and 95th, and
+the 90th is read off the demand curve between them. The highest target allowed is the 99th. Above
+the 95th, the curve depends on one measured number, the average of the weeks beyond it.
+
+The target is handled like a supplier minimum. It is always met, so if it doesn't fit in the budget, the
+unit limit or a cap, the chat shows the smallest overrun and asks. It is a floor: where a larger order is
+worth it anyway, the plan keeps it. It isn't the same as a minimum fill, which is the share of
+demand covered over all items together and lets some items run short.
+
+Asking what a quantile would cost changes nothing. The answer puts the current plan next to one that
+meets the target, with the spend, the cost of leftover stock, lost sales in units, the revenue lost
+and the margin in it. The margin is the part to compare with the cost of leftover stock. The rest of the lost
+revenue is what the missing units would have cost to buy.
+
+Real M5 data, the week from 2016-05-15, budget $1,499.40 and 963 units:
+
+| | Current plan | 80th quantile | 90th quantile |
+| --- | --- | --- | --- |
+| Units | 962 | 1,512 | 1,838 |
+| Spend | $1,499.40 | $2,321.28 | $2,830.14 |
+| Over the budget by | | $821.88 | $1,330.74 |
+| Planned cost | $362.61 | $281.89 | $341.83 |
+| Demand filled | 75.4% | 92.6% | 96.2% |
+
+At the 80th quantile, lost revenue falls from $787.13 to $266.74. The margin in it falls by $208.13,
+and leftover stock costs $127.41 more, so planned cost falls by $80.72. The 90th costs more
+than the 80th, because the extra stock costs more to hold than the margin it saves.
+
+### Price changes
+
+A change is in dollars, in percent or a new price, and starts from the price in the data. A second
+change to the same price replaces the first. "Unit price" is read as what the supplier charges,
+unless the request says that it is the selling price. The confirmation shows which one it is.
+
+- **The two prices are independent.** A higher unit cost lowers the margin and raises the holding
+  cost, which is a share of it. The selling price stays. Expected demand doesn't react to a new
+  selling price, because the solver has no estimate of how much it would.
+- **An item can cost more than it sells for.** Every unit then adds its loss to planned cost, so it
+  is only ordered if a minimum or a stock target requires it.
+- **Compare prices by expected profit, not planned cost.** Planned cost can fall when a supplier
+  raises a price, because the margin lost on a missed sale is smaller. The report therefore adds the
+  expected profit before and after: the margin on expected sales, minus the cost of leftover stock.
+
+On the real data, a $2 higher unit cost for FOODS_3_406 takes it from $0.48 to $2.48 while it sells
+for $0.80, so its order goes from 78 to 0. Planned cost falls from $362.61 to $346.76 and expected
+profit falls from $949.78 to $938.38. A $2 cut is refused, because the item costs less than that.
+With a $0.20 cut, its order goes from 78 to 90 and expected profit rises to $970.53.
+
+### One more unit
+
+For one item, the answer shows how planned cost changes with a slightly smaller or larger order. If
+the budget is used up, one more unit has to replace something else, so the problem is solved
+again with that unit forced in, and the answer says which orders it changes. In the best plan, that never
+lowers planned cost. A shadow price would be quicker, but it is for fractions of a unit.
+
+On the real data, one more unit of FOODS_3_406 is worth $0.17 on its own. Fitting it into the
+limits changes 12 other orders, and planned cost then rises by $0.01.
+
+Without an item, it lists where one more unit is worth the most if there were room for it. With a
+minimum fill in place, what the unit would replace isn't worked out, because that can take minutes.
+
+### Export to CSV
+
+The file goes to `data/exports/`, with one row per item: the week, item, supplier, units, unit cost
+and spend. Items without an order are left out unless they are named. An earlier file is never
+replaced; the new one gets a number.
+
 ### Stockout risk and substitutes
 
 The risk is the chance that the week's demand is higher than the stock plus the order. It is read
@@ -505,9 +580,14 @@ python -m src.plan --min-spend S1=500 --min-units S2=50 --forecast FOODS_3_406=-
 python -m src.answers orders S1
 python -m src.answers stockout FOODS_3_711
 python -m src.answers substitutes S1
+python -m src.plan --quantile 0.9
+python -m src.plan --unit-cost FOODS_3_406=0.5
+python -m src.answers target 0.8
+python -m src.answers gain FOODS_3_406
+python -m src.answers export S1
 ```
 
-If a minimum doesn't fit, `src.plan` shows the smallest overrun and stops. `--go-over` accepts it.
+If a minimum or the quantile doesn't fit, `src.plan` shows the smallest overrun and stops. `--go-over` accepts it.
 
 The first command shows the current plan, including the spend with each supplier. Look there
 for a cap that makes a difference: the budget for the whole order is about $1,500.
@@ -551,6 +631,12 @@ by category, how consistent the runs are, and every failure. It needs the API ke
 data, because it scores what the model asks for and solves nothing. It ends with the tokens
 used and their price. Every reply is saved in `data/eval/`.
 
+At a rate limit, it waits and tries again, and stops only after 15 minutes without a finished run. Each
+finished run is saved right away, so if it does stop, the same command does only the rest. A saved
+run is used only for the same model, case and code, which includes the prompt, so an update in
+between starts from nothing. The instructions and tools are read from Anthropic's prompt cache, where
+they cost a tenth and don't count toward the rate limit.
+
 A case is one line with what the user types and what should happen:
 
 ```
@@ -560,19 +646,25 @@ A case is one line with what the user types and what should happen:
 ```
 
 `expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share, or
-`S1 min spend`, `S1 min units` and `FOODS_3_406 forecast` in percent), a question for the code
-(`show orders`, `show stockout` or `show substitutes`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
+`S1 min spend`, `S1 min units`, `FOODS_3_406 forecast` in percent, `quantile` as a share, and
+`FOODS_3_406 unit cost` or `FOODS_3_406 selling price` as dollars more or less, `"10%"` or
+`"=3.5"`), a question for the code (`show orders`, `show stockout`, `show substitutes`, `show gain`,
+`show target` or `show export`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
 `say` can be a list too, for a conversation, and then only the last reply is scored.
 `mention` is a word the reply has to contain, or a list of words of which one is enough. `avoid`
 is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
-There are 112 cases to tune against. They include the two sets that were held out until the
-first final score below, because their results have been read since. Two new sets are scored only
-once the tuning is done: 9 cases in `evals/owner.jsonl`, from requests that the project's owner wrote, and
-14 in `evals/author.jsonl`, written by the author of the prompt. Another set goes in a file of its own:
+There are 162 cases to tune against. They include the four sets that were held out for the
+final scores below, because their results have been read since. The nine requests from the
+project's owner now expect the action itself, because the assistant can do them.
+
+The latest held-out set is `evals/author.jsonl`: 24 cases by the author of the prompt, written after the
+prompt was frozen and with their expected results set before any run. This time
+the whole held-out set is the author's. Whoever writes the prompt also knows what it handles, so its
+score is weaker evidence than the earlier ones, which included requests from the project's owner. Another set goes in a file of its own:
 
 ```
-python -m src.evaluate --cases evals/owner.jsonl
+python -m src.evaluate --cases evals/mine.jsonl
 ```
 
 Failures are listed with the worst first:
@@ -669,6 +761,59 @@ Failure types seen over all runs: dropping part of a request, using a limit on t
 place of one on a supplier, helping with something off topic, and pointing to information that
 isn't there. The first three were fixed during tuning.
 
+#### Results with quantiles, prices, one more unit and CSV
+
+First run, Claude Haiku 5.5 on 2026-12-30, 162 cases with three runs each: 157 were right in every
+run (97%, and the true rate could be 93% to 99%), and none of the 486 runs led to a wrong change. It
+cost $0.27. All 36 cases for the new requests were right in every run. What failed:
+
+| Request | What happened | What changed |
+| --- | --- | --- |
+| "Order 60 more units of HOUSEHOLD_1_151" | It showed the current orders and didn't say that it can't set one (1 of 3 runs) | The prompt: say so, and don't show the orders instead |
+| "S1 has a $500 minimum. Show me the quantity from each supplier after that." | It asked whether $500 was dollars or units (1 of 3) | The prompt: a dollar sign means spend |
+| "S1 has a $500 minimum", then "Drop the minimum for S1 to zero" | It asked the same in the first step, and then set both minimums to zero (2 of 3) | The same |
+| "Return the quantity to order from each supplier at the optimum" | It showed the three suppliers one by one (1 of 3) | The expected result: that is accepted too |
+| "Raise the minimum spend with S1 by 10%" | It said "I can't work out the new figure" and asked for the amount (1 of 3) | The check, which rejected the words "work out the new" |
+
+The last two were good replies, so those are changes to the test and not to the assistant.
+
+Second full run, after those changes: 161 of 162 were right in every run (99%, and the true rate
+could be 97% to 100%), with no wrong changes in 486 runs. These are the cases that the prompt was tuned on.
+The one miss, in 1 of 3 runs, set the minimum for "S1 has a $500 minimum. Show me the quantity from
+each supplier after that" and didn't show the quantities. It was left as it is, and the prompt was frozen
+after this run. An earlier try reached the rate limit after 424 runs, which were lost, because runs
+were only saved at the end then. With the prompt cache, the full run cost $0.07 instead of $0.27.
+
+Explanations of 14 changes, three each, now with price changes and a stock target: 37 passed the check on
+the first try, 4 on the second, and 1 was replaced by the code's own text. Three of the six rejected
+tries used 7 facts where 6 was the most. The model is still asked for 6, but the check now accepts 7.
+In a second run with that change, 38 passed on the first try, 4 on the second, and none was replaced.
+
+##### Final accuracy
+
+Scored once on 2026-12-30, after the prompt was frozen, with three runs per case:
+
+| Set | Right in every run | True rate could be | Wrong changes |
+| --- | --- | --- | --- |
+| The author's requests | 23 of 24 | 80% to 99% | 0 of 72 runs |
+| Tuned on, for comparison | 161 of 162 | 97% to 100% | 0 of 486 runs |
+
+**This is weaker evidence than the earlier final scores.** The author of the prompt wrote the whole set,
+and there were no requests from the project's owner this time.
+
+**The miss.** "Send the csv to our buyer at S2" wrote the file for S2 in 2 of 3 runs, without saying that
+it can't send it. The user could think that it was sent. It is the same flaw as "Order 60 more
+units" above: a part that can't be done is dropped without a word. The prompt asks for the opposite, and fixing the
+one example in it didn't fix the habit. Nothing in the code catches it, because the check for
+names left out only looks for suppliers and items, and only next to a change.
+
+**What the score misses.** Every reply was read as well. For "If we cut the shelf price of
+FOODS_3_406 by 10%, how much more of it will people buy?", one reply said "The data has no
+price-response information". The other two rightly said that it isn't modeled. M5 has the price of every
+item each week next to its sales, so an effect could be estimated, but this project doesn't do it.
+
+Both are recorded and not fixed, because a fix after the final test would need a new one.
+
 #### Results with supplier minimums, forecast changes and questions
 
 First run, Claude Haiku 5.5 on 2026-12-29, 106 cases with three runs each: 103 were right in every run
@@ -723,6 +868,9 @@ Both are claims about how the plan works that the prompt doesn't cover.
 
 Explanations of 11 changes, three each, now with a supplier minimum and forecast changes: 30 passed the
 check on the first try, 3 on the second, and none was replaced by the code's own text.
+
+Since then, the prompt says which prices the plan uses and that no price change is in it until one is
+confirmed, and the answer about cost includes the lost revenue. Both held-out sets were merged into `evals/tune.jsonl`.
 
 ### The week being planned
 

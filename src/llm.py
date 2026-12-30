@@ -11,10 +11,10 @@ import anthropic
 MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 4096
 
-# Dollars per million tokens, from the Claude pricing page on 2026-12-29.
+# Dollars per million tokens, from the Claude pricing page on 2026-12-30.
 PRICES = {
-    "claude-haiku-5-5": {"input": 0.10, "output": 0.50},
-    "claude-sonnet-5-6": {"input": 2.00, "output": 10.00},
+    "claude-haiku-5-5": {"input": 0.10, "cache_write": 0.125, "cache_read": 0.01, "output": 0.50},
+    "claude-sonnet-5-6": {"input": 2.00, "cache_write": 2.50, "cache_read": 0.10, "output": 10.00},
 }
 
 
@@ -24,6 +24,14 @@ class LLMError(Exception):
 
 class Unavailable(LLMError):
     """The API gave no reply at all, because of the key, a limit or the network."""
+
+
+class TryLater(Unavailable):
+    """The rate limit is reached or the API is overloaded. `wait` is how long it asks for."""
+
+    def __init__(self, message, wait=None):
+        super().__init__(message)
+        self.wait = wait  # seconds, or None if it didn't say
 
 
 @dataclass(frozen=True)
@@ -50,14 +58,19 @@ class Claude:
         self.tools = [{**tool, "strict": True} for tool in tools]
         self.messages = []
         self.results = []
-        self.usage = {"input": 0, "output": 0}  # tokens so far
+        self.usage = dict.fromkeys(("input", "cache_write", "cache_read", "output"), 0)
 
     def ask(self, text):
         """Send what the user typed and return the reply."""
         content = [*self.results, {"type": "text", "text": text}]
         messages = [*self.messages, {"role": "user", "content": content}]
+        # The tools and the instructions are the same every time, and nearly all of the tokens.
+        # From the cache they cost a tenth and don't count toward the rate limit.
+        system = [
+            {"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}},
+        ]
         response = self._send(
-            ("end_turn", "tool_use"), system=self.system, tools=self.tools, messages=messages
+            ("end_turn", "tool_use"), system=system, tools=self.tools, messages=messages
         )
         # Only a usable reply joins the conversation, so a failed request can be retried.
         # It goes back exactly as it came, because the API checks its thinking blocks.
@@ -97,17 +110,43 @@ class Claude:
         except anthropic.AuthenticationError as error:
             raise Unavailable("the API key was rejected, check ANTHROPIC_API_KEY") from error
         except anthropic.RateLimitError as error:
-            raise Unavailable("rate limit reached, wait a minute and try again") from error
+            if _error_code(error) == "enforced_spend_limit_reached":
+                raise Unavailable("the monthly spend limit of the API is reached") from error
+            raise TryLater(
+                "rate limit reached, wait a minute and try again", _seconds(error)
+            ) from error
         except anthropic.APIStatusError as error:
+            if error.status_code >= 500:
+                raise TryLater(
+                    f"the API returned an error: {error.message}", _seconds(error)
+                ) from error
             raise Unavailable(f"the API returned an error: {error.message}") from error
         except anthropic.APIConnectionError as error:
             raise Unavailable("couldn't reach the API, check your connection") from error
         self.usage["input"] += response.usage.input_tokens
+        self.usage["cache_write"] += response.usage.cache_creation_input_tokens or 0
+        self.usage["cache_read"] += response.usage.cache_read_input_tokens or 0
         self.usage["output"] += response.usage.output_tokens
         # Any other reason means the reply was cut off or declined, so it can't be trusted.
         if response.stop_reason not in finished:
             raise LLMError(f"the model stopped early ({response.stop_reason})")
         return response
+
+
+def _error_code(error):
+    """Return the code that tells one cause of an API error from another, or None."""
+    try:
+        return error.body["error"]["details"]["error_code"]
+    except (KeyError, TypeError):
+        return None
+
+
+def _seconds(error):
+    """Return how long the API asks to wait, or None if it doesn't say."""
+    try:
+        return float(error.response.headers["retry-after"])
+    except (KeyError, ValueError):
+        return None
 
 
 def _text(response):
