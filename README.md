@@ -417,7 +417,7 @@ $300.00". Claude picks the ones that matter and joins them by name:
 ```
 
 The model may only write names, commas, periods and joining words such as "because" and "while".
-The code rejects anything else, a name that isn't on the list, or more than six facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
+The code rejects anything else, a name that isn't on the list, or more than seven facts. Claude then gets one more try. If that fails too, the code shows a short explanation of
 its own, built from the same facts, and says so.
 
 ### Supplier minimums
@@ -516,6 +516,7 @@ unless the request says that it is the selling price. The confirmation shows whi
 On the real data, a $2 higher unit cost for FOODS_3_406 takes it from $0.48 to $2.48 while it sells
 for $0.80, so its order goes from 78 to 0. Planned cost falls from $362.61 to $346.76 and expected
 profit falls from $949.78 to $938.38. A $2 cut is refused, because the item costs less than that.
+With a $0.20 cut, its order goes from 78 to 90 and expected profit rises to $970.53.
 
 ### One more unit
 
@@ -629,6 +630,12 @@ This sends each request in `evals/tune.jsonl` to the model three times and print
 by category, how consistent the runs are, and every failure. It needs the API key but not the M5
 data, because it scores what the model asks for and solves nothing. It ends with the tokens
 used and their price. Every reply is saved in `data/eval/`.
+
+At a rate limit, it waits and tries again, and stops only after 15 minutes without a finished run. Each
+finished run is saved right away, so if it does stop, the same command does only the rest. A saved
+run is used only for the same model, case and code, which includes the prompt, so an update in
+between starts from nothing. The instructions and tools are read from Anthropic's prompt cache, where
+they cost a tenth and don't count toward the rate limit.
 
 A case is one line with what the user types and what should happen:
 
@@ -765,7 +772,12 @@ cost $0.27. All 36 cases for the new requests were right in every run. What fail
 | "Raise the minimum spend with S1 by 10%" | It said "I can't work out the new figure" and asked for the amount (1 of 3) | The check, which rejected the words "work out the new" |
 
 The last two were good replies, so those are changes to the test and not to the assistant. These changes
-haven't been measured yet.
+haven't been measured yet: the second run reached the rate limit after 424 of 486 runs, and at the
+time that meant losing all of them.
+
+Explanations of 14 changes, three each, now with price changes and a stock target: 37 passed the check on
+the first try, 4 on the second, and 1 was replaced by the code's own text. Three of the six rejected
+tries used 7 facts where 6 was the most. The model is still asked for 6, but the check now accepts 7.
 
 #### Results with supplier minimums, forecast changes and questions
 

@@ -9,7 +9,7 @@ import pytest
 
 from src import agent
 from src.agent import SYSTEM, TOOLS, apply_calls, chat, names_left_out
-from src.llm import MODEL, Call, Claude, LLMError, Reply
+from src.llm import MODEL, Call, Claude, LLMError, Reply, TryLater, Unavailable
 from src.optimize import Infeasible
 from src.plan import SUPPLIERS, Constraints, fits, solve, spend_by_supplier
 from tests.test_plan import make_week
@@ -50,7 +50,7 @@ class FakeLLM:
     def ask(self, text):
         self.asked.append(text)
         reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         return reply
 
@@ -442,7 +442,9 @@ def test_a_tool_call_is_read_and_its_result_goes_back():
 
     first, second = requests
     assert first["model"] == MODEL
-    assert first["system"] == SYSTEM
+    # Cached, because the instructions and tools are nearly all of the tokens.
+    cached = {"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}
+    assert first["system"] == [cached]
     assert all(tool["strict"] for tool in first["tools"])
     # The conversation only grows, and the thinking block goes back unchanged.
     user, assistant, follow_up = second["messages"]
@@ -485,6 +487,18 @@ def test_api_errors_are_explained(status, text):
     llm, _ = claude((status, error))
     with pytest.raises(LLMError, match=text):
         llm.ask("cap S2 at $300")
+
+
+def test_a_spend_limit_is_not_something_to_wait_for():
+    error = {"type": "rate_limit_error", "message": "no"}
+    llm, _ = claude((429, {"type": "error", "error": error}))
+    with pytest.raises(TryLater):
+        llm.ask("cap S2 at $300")
+    error["details"] = {"error_code": "enforced_spend_limit_reached"}
+    llm, _ = claude((429, {"type": "error", "error": error}))
+    with pytest.raises(Unavailable, match="monthly spend limit") as caught:
+        llm.ask("cap S2 at $300")
+    assert not isinstance(caught.value, TryLater)
 
 
 def test_a_missing_key_is_explained(monkeypatch, capsys):

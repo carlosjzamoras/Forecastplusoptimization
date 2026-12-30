@@ -28,7 +28,8 @@ from src.plan import (
 )
 
 N_ITEMS = 3  # the largest order changes that are listed
-MAX_FACTS = 6
+ASKED_FACTS = 6
+MAX_FACTS = 7  # one more than asked for, because a changed minimum has more that matters
 TRIES = 2
 
 # An explanation that leaves these out doesn't explain the plan.
@@ -51,8 +52,8 @@ No other word is allowed, because it would be a claim that no fact backs. The cl
 the name.
 - If {{a}} is "sales fall from $9 to $5" and {{b}} is "the price rises from $1 to $2", then \
 "{{a}} because {{b}}." is right. "Sales fall to {{a}}." and "Demand is weak, so {{a}}." are wrong.
-- Use {{planned_cost}} and {{limits_that_matter}}, and at most {MAX_FACTS} facts in all, each only \
-once. Leave out what matters least.
+- Use {{planned_cost}} and {{limits_that_matter}}, and at most {ASKED_FACTS} facts in all, each \
+only once. Leave out what matters least.
 - Planned cost is the expected cost of running short and of holding stock. It isn't what the \
 order costs to buy, which is spend. Don't mix them up.
 - Start with the planned cost and why it changes, then which orders or spend change, then \
@@ -221,7 +222,7 @@ def check(text, facts):
     if twice:
         return f"{{{twice[0]}}} is used more than once"
     if len(used) > MAX_FACTS:
-        return f"it uses {len(used)} facts, and the most is {MAX_FACTS}"
+        return f"it uses {len(used)} facts, and the most is {ASKED_FACTS}"
     for word in re.findall(r"[^\s.,;]+", PLACEHOLDER.sub(" ", text)):
         if word.lower() not in WORDS:
             return f'"{word}" isn\'t a fact, a joining word, a comma or a period'

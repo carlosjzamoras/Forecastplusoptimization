@@ -6,17 +6,21 @@
 
 Each case is a request and what should happen: a change with exact values, an answer from the
 code, a question or a refusal. The code here scores what the model did, not how it worded it.
-Nothing is solved, so this needs no data. --explanations measures the other use of the LLM, and
-does need it.
+Nothing is solved, so this needs no data. If the rate limit is reached, it waits. If it stops
+anyway, the same command does only the runs that are left. --explanations
+measures the other use of the LLM, and does need it.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import re
-from collections import Counter
+import threading
+import time
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,7 +35,7 @@ from src.agent import (
     split_calls,
 )
 from src.explain import TRIES, build_facts, check, explain
-from src.llm import MODEL, PRICES, Call, Claude, LLMError, Unavailable
+from src.llm import MODEL, PRICES, Call, Claude, LLMError, TryLater, Unavailable
 from src.plan import (
     DOLLARS,
     NEW_PRICE,
@@ -49,6 +53,8 @@ CASES = "evals/tune.jsonl"
 OUT_DIR = Path("data/eval")
 REPEATS = 3
 WORKERS = 4  # requests at the same time
+PAUSE = 60  # seconds to wait at a rate limit, if the API doesn't say how long
+GIVE_UP = 15 * 60  # seconds without one finished run before it stops
 
 # Limits in place before each case, close to those of the real week.
 START = Constraints(budget=1499.40, capacity=963)
@@ -298,15 +304,83 @@ def run_case(case, llm):
     return run
 
 
+class SavedRuns:
+    """The finished runs of an evaluation that isn't complete yet, one per line in a file.
+
+    Each is stored with a key made from the model, the case and all the code, which includes the
+    prompt. A run from any other version has another key, so it is never mixed in.
+    """
+
+    def __init__(self, path, model):
+        self.path, self.model = path, model
+        self.lock = threading.Lock()
+        code = b"".join(file.read_bytes() for file in sorted(Path(__file__).parent.glob("*.py")))
+        self.version = hashlib.sha256(code).hexdigest()
+
+    def key(self, case):
+        parts = [self.model, self.version, asdict(case)]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    def load(self, cases, repeats):
+        """Return the runs to keep for each case, at most `repeats`. Forget all others."""
+        wanted = {self.key(case) for case in cases}
+        found = defaultdict(list)
+        if self.path.is_file():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                try:
+                    saved = json.loads(line)
+                    key, run = saved["key"], saved["run"]
+                except (ValueError, KeyError, TypeError):
+                    continue  # cut off when the last run stopped
+                if key in wanted and len(found[key]) < repeats:
+                    found[key].append(run)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [self._line(key, run) for key, runs in found.items() for run in runs]
+        self.path.write_text("".join(lines), encoding="utf-8")
+        return [list(found[self.key(case)]) for case in cases]
+
+    def add(self, case, run):
+        with self.lock, self.path.open("a", encoding="utf-8") as file:
+            file.write(self._line(self.key(case), run))
+
+    def count(self):
+        return len(self.path.read_text(encoding="utf-8").splitlines())
+
+    @staticmethod
+    def _line(key, run):
+        return json.dumps({"key": key, "run": run}) + "\n"
+
+
 def in_parallel(work, jobs):
-    """Return work(job) for each job, in order. Stop at the first error."""
+    """Return work(job) for each job, in order. Stop at the first error.
+
+    At a rate limit, wait and do that job again. Give up after GIVE_UP seconds without a result.
+    """
     results = []
+    stop, last = threading.Event(), [time.monotonic()]
+
+    def patiently(job):
+        while True:
+            try:
+                result = work(job)
+            except TryLater as error:
+                wait = PAUSE if error.wait is None else error.wait + 1
+                if time.monotonic() + wait - last[0] > GIVE_UP:
+                    raise
+                print(f"\nWaiting {wait:.0f} seconds, because {error}", flush=True)
+                if stop.wait(wait):
+                    raise
+            else:
+                last[0] = time.monotonic()
+                return result
+
     with ThreadPoolExecutor(WORKERS) as pool:
         try:
-            for result in pool.map(work, jobs):
+            for result in pool.map(patiently, jobs):
                 results.append(result)
                 print(f"\r{len(results)} of {len(jobs)} runs", end="", flush=True)
         except BaseException:
+            stop.set()
             pool.shutdown(cancel_futures=True)
             raise
         finally:
@@ -400,7 +474,8 @@ def reply_list(cases, runs):
 
 
 def cost_text(model, usage):
-    tokens = f"{usage['input']:,} tokens in, {usage['output']:,} out"
+    into = usage["input"] + usage["cache_write"] + usage["cache_read"]
+    tokens = f"{into:,} tokens in ({usage['cache_read']:,} from the cache), {usage['output']:,} out"
     if model not in PRICES:
         return f"Used {tokens}."
     dollars = sum(usage[kind] * price / 1e6 for kind, price in PRICES[model].items())
@@ -523,17 +598,33 @@ def main():
         return llms[-1]
 
     print(f"Model: {args.model}")
+    out = OUT_DIR / f"{Path(args.cases).stem}.json"
+    saved = None if args.explanations else SavedRuns(out.with_suffix(".partial.jsonl"), args.model)
     try:
         if args.explanations:
             print(explanation_report(read_week(parser, args), make_llm, args.repeats))
         else:
-            jobs = [case for case in cases for _ in range(args.repeats)]
-            flat = in_parallel(lambda case: run_case(case, make_llm()), jobs)
-            runs = [flat[i : i + args.repeats] for i in range(0, len(flat), args.repeats)]
+            runs = saved.load(cases, args.repeats)
+            if done := sum(map(len, runs)):
+                print(f"{done} of {len(cases) * args.repeats} runs were done before, so not again")
+
+            def work(index):
+                run = run_case(cases[index], make_llm())
+                saved.add(cases[index], run)
+                return run
+
+            # The first run of every case, then the second, so an early stop covers all cases.
+            jobs = [
+                index
+                for repeat in range(args.repeats)
+                for index, tries in enumerate(runs)
+                if repeat >= len(tries)
+            ]
+            for index, run in zip(jobs, in_parallel(work, jobs), strict=True):
+                runs[index].append(run)
             print(f"\n{args.cases}: {report(cases, runs)}")
             if args.show_replies:
                 print(f"\nEvery different reply:\n{reply_list(cases, runs)}")
-            out = OUT_DIR / f"{Path(args.cases).stem}.json"
             out.parent.mkdir(parents=True, exist_ok=True)
             details = {
                 "model": args.model,
@@ -544,10 +635,14 @@ def main():
                 ],
             }
             out.write_text(json.dumps(details, indent=2), encoding="utf-8")
+            saved.path.unlink()  # complete, so the next evaluation starts from nothing
             print(f"\nEvery reply is in {out}.")
-    except Unavailable as error:
-        parser.exit(1, f"error: stopped without a score, because {error}\n")
-    usage = {kind: sum(llm.usage[kind] for llm in llms) for kind in ("input", "output")}
+    except (Unavailable, KeyboardInterrupt) as error:
+        message = f"error: stopped without a score: {str(error) or 'interrupted'}"
+        if saved:
+            message += f". Finished runs saved: {saved.count()}. The same command does the rest"
+        parser.exit(1, message + "\n")
+    usage = sum((Counter(llm.usage) for llm in llms), Counter())
     print(cost_text(args.model, usage))
 
 
