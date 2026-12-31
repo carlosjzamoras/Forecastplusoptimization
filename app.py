@@ -17,6 +17,7 @@ import pandas as pd
 import streamlit as st
 
 from src.agent import SYSTEM, TOOLS, Conversation, key_problem
+from src import answers
 from src.answers import order_table, stockout_risk
 from src.backtest import QUANTILES, daily_units
 from src.llm import MODEL, Claude
@@ -111,6 +112,16 @@ def show_text(text):
             st.code(part, language=None)
         else:
             st.markdown(markdown(part))
+
+
+def exported_files(text):
+    """Return the CSV files that a message says were written, if they are still there.
+
+    Only names in the exports folder count, because the model writes some of the messages.
+    """
+    names = re.findall(r"^Wrote (\S+\.csv): ", text, re.MULTILINE)
+    paths = [Path(name) for name in names]
+    return [path for path in paths if path.parent == answers.EXPORTS and path.is_file()]
 
 
 class Panel:
@@ -427,7 +438,7 @@ def show_chat(week, panel):
                     "the original order."
                 )
             )
-        for who, text in panel.messages:
+        for number, (who, text) in enumerate(panel.messages):
             with st.chat_message(who):
                 headline = re.search(r"^Planned cost goes from .*$", text, re.MULTILINE)
                 if headline:
@@ -436,6 +447,16 @@ def show_chat(week, panel):
                         show_text(text)
                 else:
                     show_text(text)
+                # On AWS the file is in the container, where the user can't open it.
+                for path in exported_files(text) if who == "assistant" else []:
+                    st.download_button(
+                        f"Download {path.name}",
+                        path.read_bytes(),
+                        path.name,
+                        "text/csv",
+                        key=f"export_{number}_{path.name}",
+                        on_click="ignore",
+                    )
         working = st.empty()
         if panel.ask:
             for value, label in panel.ask.options.items():

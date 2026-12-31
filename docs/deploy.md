@@ -74,10 +74,20 @@ bash app.sh stop
 - `bash app.sh status` shows whether it is running, and `bash app.sh logs` its last messages.
 - If the page stops loading, your address may have changed. Run `start` again with the new one, which doesn't
   restart the app.
-- A new image, new data or a new key is picked up at the next start.
 - For a faster app at about $0.05 an hour, run
   `aws cloudformation deploy --stack-name order-app --template-file template.yaml --capabilities CAPABILITY_IAM --parameter-overrides Cpu=1024 Memory=2048`.
 - `bash app.sh delete` removes everything, including the data on AWS.
+
+## Update it
+
+A running app keeps the version it started with. To get a change into it:
+
+1. Merge the pull request. If it changes the app, Actions > Publish image runs by itself. Wait for its green check mark.
+2. In CloudShell, run `bash app.sh stop`, then `bash app.sh start` with your address. The link is a new one each time.
+
+The data and the key stay on AWS. After a new forecast, upload the three files again as in step 5 of the setup.
+A new key is saved with `bash app.sh key`. Both are used from the next start. Only if a change touches `deploy/app.sh` or
+`deploy/template.yaml`, upload those two to CloudShell again and run `bash app.sh setup` with your email address.
 
 ## Why it is built this way
 
