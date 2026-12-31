@@ -27,7 +27,7 @@ On the real M5 data:
   has none. [Details](docs/ordering.md)
 - **The chat reads 23 of 24 held-out requests correctly** in all three tries, and none of the 72 runs led
   to a wrong change. The author of the prompt wrote those 24, which makes them weaker
-  evidence than requests from someone else. [Details](docs/evaluation.md)
+  evidence than requests from someone else. Minimums for groups of items came later. That version got all 178 tuning cases right, but has no held-out score yet. [Details](docs/evaluation.md)
 
 ## Set it up
 
@@ -152,7 +152,7 @@ These matter most. [The full list](docs/decisions.md) has the smaller ones.
   smallest overrun and lets the user decide.
 - **The app and the terminal run the same chat code.** That code stops at each question, and the app
   shows it as buttons while the terminal waits for typing. So the confirmation can't be skipped in one of them,
-  and the accuracy above holds for both: the prompt and tools are the ones that were tested.
+  and an accuracy score holds for both.
 
 ## What went wrong
 

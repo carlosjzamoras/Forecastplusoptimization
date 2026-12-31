@@ -28,7 +28,7 @@ A case is one line with what the user types and what should happen:
 ```
 
 `expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share, or
-`S1 min spend`, `S1 min units`, `FOODS_3_406 forecast` in percent, `quantile` as a share, and
+`S1 min spend`, `S1 min units`, `S2:FOODS_ min each` for each item in a group with `all` for any supplier or name, `FOODS_3_406 forecast` in percent, `quantile` as a share, and
 `FOODS_3_406 unit cost` or `FOODS_3_406 selling price` as dollars more or less, `"10%"` or
 `"=3.5"`), a question for the code (`show orders`, `show stockout`, `show substitutes`, `show gain`,
 `show target` or `show export`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
@@ -36,7 +36,11 @@ A case is one line with what the user types and what should happen:
 `mention` is a word the reply has to contain, or a list of words of which one is enough. `avoid`
 is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
-There are 162 cases to tune against. They include the four sets that were held out for the
+**The prompt has changed since the final scores below.** Minimums for each item in a group were added on 2026-12-31, with
+15 new cases and one for sending a file. "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151" now expects both changes, because
+both are possible. It has been scored on the tuning cases, but not on a held-out set.
+
+There are 178 cases to tune against. They include the four sets that were held out for the
 final scores below, because their results have been read since. The nine requests from the
 project's owner now expect the action itself, because the assistant can do them.
 
@@ -142,6 +146,13 @@ with `avoid`:
 Failure types seen over all runs: dropping part of a request, using a limit on the whole order in
 place of one on a supplier, helping with something off topic, and pointing to information that
 isn't there. The first three were fixed during tuning.
+
+### Results with minimums for each item in a group
+
+One run, Claude Haiku 5.5 on 2026-12-31, 178 cases with three runs each: all 178 were right in every run (100%, and
+the true rate could be 98% to 100%), with no wrong changes in 534 runs. That includes the 16 cases for the new minimums. It cost
+$0.08. The prompt wasn't changed afterwards. The cases were written along with the prompt, so this is
+weaker evidence than a held-out set.
 
 ### Results with quantiles, prices, one more unit and CSV
 

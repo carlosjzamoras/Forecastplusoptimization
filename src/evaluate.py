@@ -44,6 +44,8 @@ from src.plan import (
     Constraints,
     MinimumClash,
     add_week_options,
+    group_name,
+    in_group,
     read_week,
     solve,
     spend_by_supplier,
@@ -152,6 +154,7 @@ def to_calls(limits):
 
     "S1 min spend", "S1 min units" and "FOODS_3_406 forecast" are changes too. "show orders",
     "show stockout", "show substitutes" and "show gain" are questions, with what they are about.
+    "S2:FOODS_ min each" is the minimum for each of those items, with "all" for any supplier or name.
     "show target" has a quantile and "show export" one name or a list. "show cost" is always about
     the whole plan, so its value isn't used. "FOODS_3_406 unit cost" and "FOODS_3_406 selling price"
     are a number for a change in dollars, "10%" for one in percent or "=3.5" for a new price.
@@ -173,6 +176,10 @@ def to_calls(limits):
         elif name in SHOWS:
             for one in [value] if isinstance(value, str) else value:
                 calls.append(Call("", SHOWS[name], {"about": one}))
+        elif rest == "min each":
+            supplier, _, start = first.partition(":")
+            arguments = {"supplier_id": supplier, "name_start": start, "min_units": value}
+            calls.append(Call("", "set_item_min_units", arguments))
         elif rest in PER_NAME:
             tool, key, argument = PER_NAME[rest]
             calls.append(Call("", tool, {key: first, argument: value}))
@@ -506,6 +513,11 @@ def changes_to_explain(week, plan):
     minimum = replace(week.limits, min_spend={least: dollars})
     changes.append((f"spend at least ${dollars:,.2f} with {least}", minimum))
     item = plan.orders.idxmax()
+    # Above what the plan has now for about half of the group.
+    group = week.supplier[item], item.rsplit("_", 1)[0].upper()
+    units = int(plan.orders[in_group(week, group)].median()) + 1
+    limits = replace(week.limits, min_each={group: units})
+    changes.append((f"at least {units} units of each of the {group_name(group)}", limits))
     for change, words in ((-15, "15% less"), (20, "20% more")):
         limits = replace(week.limits, forecast_changes={item: change})
         changes.append((f"we expect {words} demand for {item}", limits))

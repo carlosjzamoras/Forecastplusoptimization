@@ -25,6 +25,7 @@ What it can change:
 | The total budget or total units | `keep the order under 900 units` |
 | The share of demand to cover | `fill at least 80% of demand` |
 | The least to order from one supplier, in dollars or units | `S1 has a minimum spend of $500` |
+| The least to order of each item, for a supplier, the start of a name, or both | `at least 10 units of each S2 item that starts with FOODS_` |
 | The forecast of one item, by a percentage | `we expect 15% less demand for FOODS_3_406` |
 | The quantile of demand to stock every item for | `change the forecast to the 90th quantile` |
 | What one item costs to buy or sells for | `the unit price of FOODS_3_406 has increased by $2` |
@@ -100,6 +101,34 @@ Real M5 data, the week from 2016-05-15, budget $1,499.40:
 | $1,700, $200.60 over budget | $1,128.70 | $766.09 | 632 units, $1,145.95 | 32.2% |
 
 Both minimums take money from S2 and S3, so the plan has too much of S1's items and runs short of the rest.
+
+### Minimums for each item in a group
+
+`Minimum of all S2 items to 10 units where the item starts with FOODS_` means at least 10 units of each
+matching item, not 10 in total. The group can be a supplier's items, the items whose name starts a
+certain way, both, or a single item by its whole ID. The confirmation names the group and how many items
+are in it, so a group that is too wide shows before anything is solved.
+
+- It is a minimum on the order. Stock on hand doesn't count toward it.
+- It is handled like a supplier minimum: always met, with the overstock and the added cost in the report. If
+  it doesn't fit, the chat shows the smallest overrun and asks.
+- An item in several groups gets the highest of their minimums. A new minimum for the same group replaces
+  the old one.
+- 0 removes the minimum of that group and of any narrower one inside it.
+
+Real M5 data, the week from 2016-05-15, with at least 10 units of each S2 item starting with FOODS (17 items):
+
+| | Before | After |
+| --- | --- | --- |
+| Planned cost | $362.61 | $405.03 |
+| Units from S2 | 449 | 495 |
+| Spend with S2 | $684.28 | $755.61 |
+| Demand filled | 75.4% | 73.3% |
+
+It fits in the budget, which was already used up, so S1 and S3 get less. The minimum causes 47 units of overstock, worth
+$86.41 at cost.
+
+There is no maximum for an item, no total for part of a supplier's items, and no minimum in dollars for each item.
 
 ### Forecast changes
 
@@ -189,7 +218,7 @@ has no product names, so nobody has checked that shoppers would accept them, and
 
 ### When a request can't be met
 
-Apart from a supplier minimum, only a minimum fill can be impossible, because ordering nothing
+Apart from a minimum order or a stock target, only a minimum fill can be impossible, because ordering nothing
 meets every cap. The code then says
 so, gives the highest fill that the other limits allow, names them, and keeps the current plan. With a
 minimum fill in place, a new cap can be impossible too.
@@ -218,6 +247,7 @@ python -m src.plan
 python -m src.plan --cap S2=300 --budget 1200
 python -m src.plan --min-fill 0.8
 python -m src.plan --min-spend S1=500 --min-units S2=50 --forecast FOODS_3_406=-15
+python -m src.plan --min-each S2:FOODS=10 --min-each HOBBIES=5
 python -m src.answers orders S1
 python -m src.answers stockout FOODS_3_711
 python -m src.answers substitutes S1

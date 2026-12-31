@@ -8,17 +8,22 @@ than joining words, such as "because", and only then fills the facts in.
 
 import re
 
-from src.optimize import expected_costs, limit_values
+import pandas as pd
+
+from src.optimize import expected_costs
 from src.plan import (
     UNIT_COST,
     change_text,
     expected_profit,
+    group_name,
+    in_group,
     join_names,
     kept_cost,
-    limit_arguments,
     limit_names,
+    limit_worth,
     minimum_effect,
     minimums_cost,
+    minimums_text,
     money,
     overruns,
     planned_fill,
@@ -90,15 +95,27 @@ def build_facts(week, before, after, old, new):
         exceeded = [f"{name} of {limit} by {much}" for name, limit, much in overruns(new, new.over)]
         facts["over_the_limits"] = f"the order goes over {join_names(exceeded)}"
     for supplier in sorted({*new.min_spend, *new.min_units}):
-        _, _, units, dollars = minimum_effect(with_changes(week, new), after, supplier)
+        mine = week.supplier == supplier
+        _, _, units, dollars = minimum_effect(with_changes(week, new), after, mine)
         if units > 0:
             added = f"{units:,.0f} units of overstock worth {money(dollars)}"
             facts[f"overstock_{supplier}"] = f"the {supplier} minimum adds {added}"
+    if new.min_each:
+        # One fact for all groups, because an item can be in several.
+        mine = pd.concat([in_group(week, group) for group in new.min_each], axis=1).any(axis=1)
+        _, _, units, dollars = minimum_effect(with_changes(week, new), after, mine)
+        if units > 0:
+            name = "the per-item minimums add"
+            if len(new.min_each) == 1:
+                name = f"the per-item minimum for {group_name(*new.min_each)} adds"
+            facts["overstock_per_item"] = (
+                f"{name} {units:,.0f} units of overstock worth {money(dollars)}"
+            )
 
     guess = "an estimated "
-    if new.min_spend or new.min_units:
+    if new.has_minimums:
         added = money(minimums_cost(with_changes(week, new), after))
-        facts["cost_of_the_minimums"] = f"the supplier minimums add {guess}{added} to planned cost"
+        facts["cost_of_the_minimums"] = f"the {minimums_text(new)} add {guess}{added} to planned cost"
     for item in [*new.forecast_changes, *(set(old.forecast_changes) - set(new.forecast_changes))]:
         change = new.forecast_changes.get(item)
         if change != old.forecast_changes.get(item):
@@ -181,8 +198,7 @@ def build_facts(week, before, after, old, new):
             " units",
         )
 
-    then = weeks[1]
-    worth = limit_values(then.stock, then.costs, then.demand, **limit_arguments(then, new))
+    worth, shared = limit_worth(week, new)
     matter = [key for key in now if round(worth[key], 2) > 0]
     if matter:
         verb = "holds" if len(matter) == 1 else "hold"
@@ -192,7 +208,7 @@ def build_facts(week, before, after, old, new):
         facts["limits_that_matter"] = "no limit holds the plan back"
     # Next to an agreed overrun, a limit is only just wide enough, and the value of one more
     # dollar isn't well defined.
-    for key in [] if new.over else matter:
+    for key in [] if new.over else [key for key in matter if key not in shared]:
         facts[f"value_of_{key}"] = (
             f"{now[key][2]} would lower planned cost by about {money(worth[key])}"
         )

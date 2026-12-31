@@ -87,7 +87,7 @@ def test_a_target_and_a_supplier_minimum_hold_together(week, plan):
 
 def test_the_value_of_the_target_lies_between_a_lower_and_a_higher_one(week):
     limits = limit_arguments(week, Constraints(quantile=0.95))
-    worth = limit_values(week.stock, week.costs, week.demand, **limits)["floor"]
+    worth = limit_values(week.stock, week.costs, week.demand, **limits)["floor"].sum()
     floor = limits["floor"]
     lower, now, higher = (
         optimize_orders(week.stock, week.costs, week.demand, floor=units).expected_cost
