@@ -108,6 +108,11 @@ terminal. Then start the app again. [What the chat can do](docs/chat.md)
 The app also runs in a container on AWS, for about $0.03 an hour and only while you use it.
 [Steps, costs and limits](docs/deploy.md)
 
+### Share a public demo
+
+`demo/streamlit_app.py` is the same page on made-up data, with limits on the chat, for hosting on
+Streamlit Community Cloud. [Steps and limits](docs/demo.md)
+
 ### Try it without the M5 files
 
 This makes a small random dataset in the M5 format. The results mean nothing, but every step runs:

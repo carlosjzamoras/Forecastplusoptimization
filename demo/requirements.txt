@@ -1,0 +1,8 @@
+# For Streamlit Community Cloud, which uses the first requirements file next to the script.
+# The same packages as requirements-app.txt, without the rules for older Macs.
+pandas>=3.0,<4
+pyarrow>=16.0.0
+highspy>=1.16,<2
+anthropic>=2.25,<3
+streamlit>=1.60,<2
+protobuf<7
