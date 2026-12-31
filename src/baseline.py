@@ -33,6 +33,21 @@ def four_week_average(units):
     return units.rolling(AVERAGE_DAYS).sum() / (AVERAGE_DAYS / 7)
 
 
+def with_errors(units):
+    """Return the "average + past errors" quantiles, one table of dates by items for each.
+
+    Has every weekly date, and is empty where an item has too little history.
+    """
+    average = four_week_average(units).loc[weekly_dates(units)]
+    error = next_week_units(units).loc[average.index] - average
+    # The latest error known on a forecast date is the one from a week earlier.
+    known_errors = error.shift(1).rolling(ERROR_WEEKS, min_periods=MIN_ERROR_WEEKS)
+    return {
+        name: (average + known_errors.quantile(q)).clip(lower=0)
+        for name, q in QUANTILES.items()
+    }
+
+
 def baseline_forecasts(units):
     """Return both baselines' quantiles for every backtest date.
 
@@ -40,18 +55,10 @@ def baseline_forecasts(units):
     past errors" shifts it by the matching quantile of the errors the same
     average made for that item over the previous 52 weeks.
     """
-    weeks = weekly_dates(units)
     dates = backtest_dates(units)
-    average = four_week_average(units).loc[weeks]
-    error = next_week_units(units).loc[weeks] - average
-    # The latest error known on a forecast date is the one from a week earlier.
-    known_errors = error.shift(1).rolling(ERROR_WEEKS, min_periods=MIN_ERROR_WEEKS)
-
+    average = four_week_average(units)
     flat = {name: average for name in QUANTILES}
-    spread = {
-        name: (average + known_errors.quantile(q)).clip(lower=0)
-        for name, q in QUANTILES.items()
-    }
+    spread = with_errors(units)
     models = []
     for model, quantiles in {AVERAGE_ONLY: flat, WITH_ERRORS: spread}.items():
         columns = {name: wide.loc[dates].stack() for name, wide in quantiles.items()}

@@ -13,7 +13,7 @@ import argparse
 import math
 import os
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from src.answers import ALL, about, answer, cost_answer, find_name
 from src.explain import build_facts, explain, plain_text
@@ -482,6 +482,14 @@ def describe_change(week, orders, old, new):
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class Ask:
+    """A question that only the user can settle. Nothing changes until it is answered."""
+
+    prompt: str  # for the terminal
+    options: dict[str, str]  # for buttons: what to answer, and its label
+
+
 def show_explanation(week, llm, request, before, after, old, new, show):
     """Explain the change below the report, without the LLM if its text can't be used."""
     if (after.orders == before.orders).all():
@@ -515,12 +523,13 @@ def leave_out_minimums(wanted, current):
     return replace(wanted, min_spend={}, min_units={}, quantile=None, over={})
 
 
-def settle_minimums(week, wanted, current, plan, read, show):
+def settle_minimums(week, wanted, current, plan, show):
     """Solve, and let the user choose what gives way if a minimum doesn't fit.
 
     The stock target counts as one.
     Return the limits that were agreed and their plan, or None if the user wants neither.
     An overrun agreed to earlier isn't asked about again, unless it has to grow.
+    Yields the question, and gets the answer back.
     """
     agreed = current.over
     while True:
@@ -541,9 +550,14 @@ def settle_minimums(week, wanted, current, plan, read, show):
             if minimum_names(without).get(key, ("", ""))[1] != value
         ]
         show(shown)
-        choice = read(
+        choice = yield Ask(
             f'Type "over" to go over as shown, "without" to leave out {join_names(dropped)}, or '
-            "press Enter to keep the current plan: "
+            "press Enter to keep the current plan: ",
+            {
+                "over": "Go over as shown",
+                "without": f"Leave out {join_names(dropped)}",
+                "": "Keep the current plan",
+            },
         )
         choice = choice.strip().strip('"').lower()
         if choice == "over":
@@ -553,21 +567,28 @@ def settle_minimums(week, wanted, current, plan, read, show):
         wanted = without
 
 
-def change_plan(week, llm, text, calls, wanted, constraints, plan, read, show):
-    """Confirm and make a change. Return the limits, the plan and what to tell the LLM."""
+def change_plan(week, llm, text, calls, wanted, constraints, plan, show):
+    """Confirm and make a change. Return the limits, the plan and what to tell the LLM.
+
+    Yields each question for the user, and gets the answer back.
+    """
     show("This would change:\n" + describe_change(week, plan.orders, constraints, wanted))
     if left_out := names_left_out(text, calls):
         show(
             f"Check this first: you named {join_names(left_out)}, but no change here is "
             "only for that."
         )
-    if read("Solve with this change? [y/N] ").strip().lower() not in ("y", "yes"):
+    answered = yield Ask(
+        "Solve with this change? [y/N] ",
+        {"y": "Solve with this change", "": "Keep the current plan"},
+    )
+    if answered.strip().lower() not in ("y", "yes"):
         show("Nothing changed.")
         return constraints, plan, ("The user declined, so nothing changed.", False)
     if wanted.min_fill is not None:
         show("Solving. With a minimum fill, this can take a minute or two.")
     try:
-        settled = settle_minimums(week, wanted, constraints, plan, read, show)
+        settled = yield from settle_minimums(week, wanted, constraints, plan, show)
     except Infeasible as error:
         show(f"Not possible: {error}. The plan hasn't changed.")
         return constraints, plan, (f"Not possible, nothing changed: {error}", True)
@@ -593,102 +614,136 @@ def change_plan(week, llm, text, calls, wanted, constraints, plan, read, show):
     return agreed, after, (outcome, False)
 
 
-def chat(week, llm, read=input, show=print):
-    """Take requests until the user quits. Return the last confirmed limits and plan."""
-    original = solve(week, week.limits)
-    constraints, plan = week.limits, original
-    previous = None  # the limits and plan before the last change
-    items = week.stock.index
-    show(f"Order for the week from {week.date:%Y-%m-%d}\n")
-    show(plan_report(week, constraints, plan))
-    show(
-        '\nType a change, such as "cap S2 at $300", a question, such as "what is the stockout '
-        f'risk for {items[0]}", "reset" or "quit".'
-    )
-    while True:
-        try:
-            text = read("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            show("")
-            break
-        if text.lower() in ("quit", "exit"):
-            break
-        if text.lower() == "reset":
-            constraints, plan, previous = week.limits, original, None
-            show("Back to the original limits.\n\n" + plan_report(week, constraints, plan))
-            continue
-        if not text:
-            continue
+class Conversation:
+    """The confirmed limits and plan, and the requests that change them.
 
+    The terminal chat and the app both run this. They only differ in how they show text and
+    how they put a question to the user.
+    """
+
+    def __init__(self, week, llm, show, original=None):
+        self.week, self.llm, self.show = week, llm, show
+        self.original = original or solve(week, week.limits)
+        self.reset()
+
+    def reset(self):
+        self.constraints, self.plan = self.week.limits, self.original
+        self.previous = None  # the limits and plan before the last change
+
+    def respond(self, text):
+        """Handle one request. Yields an Ask for each question, and gets the answer back."""
+        week, llm, show = self.week, self.llm, self.show
+        items = week.stock.index
+        if text.lower() == "reset":
+            self.reset()
+            report = plan_report(week, self.constraints, self.plan)
+            show("Back to the original limits.\n\n" + report)
+            return
         try:
             reply = llm.ask(text)
         except LLMError as error:
             show(f"Error: {error}. The plan hasn't changed.")
-            continue
+            return
         if reply.text:
             show(reply.text)
         if not reply.calls:
             if not reply.text:
                 show("The model gave no answer. Try saying it another way.")
-            continue
+            return
 
-        changes, asks = split_calls(reply.calls)
+        # The API rejects the next request if a call has no result, so one is always recorded,
+        # also when the user leaves a question open or something unexpected fails.
+        outcome, failed = "Stopped before it was finished.", True
         try:
-            wanted = apply_calls(changes, constraints, items)
+            outcome, failed = yield from self._carry_out(text, reply.calls, items)
+        finally:
+            llm.answer(reply.calls, outcome, is_error=failed)
+
+    def _carry_out(self, text, calls, items):
+        """Make the changes and answer the questions. Return what to tell the LLM."""
+        week, llm, show = self.week, self.llm, self.show
+        changes, asks = split_calls(calls)
+        try:
+            wanted = apply_calls(changes, self.constraints, items)
             questions = read_questions(asks, items)
             current_costs(week, wanted)  # a price can't fall to zero or below
         except ValueError as error:
-            llm.answer(reply.calls, f"Rejected: {error}", is_error=True)
             show(f"{error}. The plan hasn't changed.")
-            continue
+            return f"Rejected: {error}", True
         outcome, failed = "", False
-        if changes and wanted == constraints:
+        if changes and wanted == self.constraints:
             outcome = "These limits were already set."
             show("These limits are already set.")
         elif changes:
-            earlier = constraints, plan
-            try:
-                constraints, plan, (outcome, failed) = change_plan(
-                    week, llm, text, reply.calls, wanted, constraints, plan, read, show
-                )
-            except (EOFError, KeyboardInterrupt):
-                show("")
-                break
-            if constraints != earlier[0]:
-                previous = earlier
+            earlier = self.constraints, self.plan
+            self.constraints, self.plan, (outcome, failed) = yield from change_plan(
+                week, llm, text, calls, wanted, self.constraints, self.plan, show
+            )
+            if self.constraints != earlier[0]:
+                self.previous = earlier
         if questions:
-            if constraints != week.limits:
+            if self.constraints != week.limits:
                 show("\nWith the changes you confirmed:")
+            now = self.constraints, self.plan
             for question, name in questions:
                 if question == "cost":
-                    first = week.limits, original
-                    text = cost_answer(week, (constraints, plan), previous, first)
+                    found = cost_answer(week, now, self.previous, (week.limits, self.original))
                 else:
                     try:
-                        text = answer(question, week, constraints, plan, name)
+                        found = answer(question, week, *now, name)
                     except (OSError, ValueError, RuntimeError) as error:
-                        text = f"No answer: {error}."
-                show("\n" + text)
+                        found = f"No answer: {error}."
+                show("\n" + found)
             outcome = f"{outcome} The user has seen the answers. You haven't.".strip()
-        llm.answer(reply.calls, outcome, is_error=failed)
-    return constraints, plan
+        return outcome, failed
+
+
+def chat(week, llm, read=input, show=print):
+    """Take requests until the user quits. Return the last confirmed limits and plan."""
+    talk = Conversation(week, llm, show)
+    show(f"Order for the week from {week.date:%Y-%m-%d}\n")
+    show(plan_report(week, talk.constraints, talk.plan))
+    show(
+        '\nType a change, such as "cap S2 at $300", a question, such as "what is the stockout '
+        f'risk for {week.stock.index[0]}", "reset" or "quit".'
+    )
+    while True:
+        try:
+            text = read("\n> ").strip()
+            if text.lower() in ("quit", "exit"):
+                break
+            if not text:
+                continue
+            steps = talk.respond(text)
+            ask = next(steps, None)
+            while ask is not None:
+                try:
+                    ask = steps.send(read(ask.prompt))
+                except StopIteration:
+                    ask = None
+        except (EOFError, KeyboardInterrupt):
+            show("")
+            break
+    return talk.constraints, talk.plan
+
+
+def key_problem():
+    """Return why the API key can't be used, or None. Never includes what was saved as the key."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return "ANTHROPIC_API_KEY is not set. See the README for how to set it"
+    if not key.startswith("sk-ant-"):
+        return (
+            "ANTHROPIC_API_KEY doesn't look like a key, which starts with sk-ant-. "
+            "Set it again as in the README, running that line on its own"
+        )
+    return None
 
 
 def require_key(parser):
     """Exit with a clear message if the API key is missing or can't be one."""
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        parser.exit(
-            1,
-            "error: ANTHROPIC_API_KEY is not set. See the README for how to set it, or use "
-            "python -m src.plan, which needs no key\n",
-        )
-    if not key.startswith("sk-ant-"):
-        parser.exit(
-            1,
-            "error: ANTHROPIC_API_KEY doesn't look like a key, which starts with sk-ant-. "
-            "Set it again as in the README, running that line on its own\n",
-        )
+    if problem := key_problem():
+        parser.exit(1, f"error: {problem}. python -m src.plan needs no key\n")
 
 
 def main():

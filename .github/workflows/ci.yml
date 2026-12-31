@@ -44,3 +44,8 @@ jobs:
           python -m src.answers export --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet
       - name: Plan for a quantile on the synthetic sample
         run: python -m src.plan --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --quantile 0.9 --go-over
+      - name: Open the app on the synthetic sample
+        run: |
+          streamlit run app.py --server.headless true --server.port 8599 -- --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --past-forecasts data/sample/past_forecasts.parquet &
+          curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8599/_stcore/health
+          kill $!
