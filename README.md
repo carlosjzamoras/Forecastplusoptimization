@@ -86,9 +86,9 @@ The app opens at http://localhost:8501. Press Ctrl+C in the terminal to stop it.
 - **The chat** changes the order or answers questions about it. A change is solved only after you
   press the button.
 
-The app only accepts connections from your own computer, because anyone who can open it can spend money
-on your API key. If the page stays blank in an old version of Safari, use Firefox or Chrome. The page
-was tested in Chrome 138, the last version for macOS 11.
+Started like this, the app only accepts connections from your own computer, because anyone who can open
+it can spend money on your API key. If the page stays blank in an old version of Safari, use Firefox or
+Chrome. The page was tested in Chrome 138, the last version for macOS 11.
 
 ### Turn on the chat
 
@@ -102,6 +102,11 @@ read -s "ANTHROPIC_API_KEY?Key: " && export ANTHROPIC_API_KEY
 
 At `Key:`, paste the key and press Enter. It isn't shown or saved, and lasts until you close the
 terminal. Then start the app again. [What the chat can do](docs/chat.md)
+
+### Run it on AWS
+
+The app also runs in a container on AWS, for about $0.03 an hour and only while you use it.
+[Steps, costs and limits](docs/deploy.md)
 
 ### Try it without the M5 files
 

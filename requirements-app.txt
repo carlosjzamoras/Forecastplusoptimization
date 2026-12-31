@@ -1,0 +1,13 @@
+# What the app needs. requirements.txt adds the packages for training and tests.
+# Use ready-made wheels, because building these from source on an older Mac fails.
+--prefer-binary
+--only-binary pyarrow
+pandas>=3.0,<4
+# 16.1.0 and 17.0.0 crash on import on Intel Macs with macOS 11 (apache/arrow#41696).
+# Later versions need macOS 12, so macOS 11 gets 16.0.0.
+pyarrow>=16.0.0,!=16.1.0,!=17.0.0
+highspy>=1.16,<2
+anthropic>=2.25,<3
+streamlit>=1.60,<2
+# protobuf comes with Streamlit and MLflow. Version 7 is compiled for macOS 12, so stay on 6.
+protobuf<7

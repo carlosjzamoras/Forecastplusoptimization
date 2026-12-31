@@ -1,0 +1,43 @@
+name: Publish image
+
+# Builds the app's image and stores it on AWS. It doesn't start the app: deploy/app.sh does.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - app.py
+      - src/**
+      - .streamlit/**
+      - requirements-app.txt
+      - Dockerfile
+      - .dockerignore
+      - deploy/start.py
+      - deploy/requirements-aws.txt
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: publish
+
+jobs:
+  publish:
+    # Skipped until AWS is set up. Only main may sign in to AWS.
+    if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/order-app:latest
+        run: |
+          docker build --provenance=false -t "$IMAGE" .
+          docker push "$IMAGE"
