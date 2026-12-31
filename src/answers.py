@@ -56,8 +56,8 @@ STEPS = (-5, -1, 0, 1, 5, 10)
 EXPORTS = Path("data/exports")
 
 NO_NAMES = (
-    "M5 has no product names or descriptions. These are only items from other suppliers in the "
-    f"same department, with a price within {PRICE_RANGE:.0%}. Nobody has checked that shoppers "
+    "The data has no product names or descriptions. These are only items from other suppliers in "
+    f"the same department, with a price within {PRICE_RANGE:.0%}. Nobody has checked that shoppers "
     "would accept them."
 )
 

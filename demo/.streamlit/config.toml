@@ -1,0 +1,4 @@
+# Added to the config file in the main folder when the demo starts, and wins where they differ.
+[server]
+# The demo is public. The main config file only lets in this computer.
+address = "0.0.0.0"

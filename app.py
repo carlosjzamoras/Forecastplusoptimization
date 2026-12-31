@@ -4,7 +4,8 @@
     streamlit run app.py -- --date 2016-05-08
 
 The chat is the same code as python -m src.agent, so nothing changes without a confirmation.
-Without an API key, everything but the chat works.
+Without an API key, everything but the chat works. demo/streamlit_app.py shows the same page to
+the public, with made-up data and limits on the chat.
 """
 
 import argparse
@@ -51,12 +52,12 @@ class Parser(argparse.ArgumentParser):
         raise ValueError((message or "").strip().removeprefix("error: "))
 
 
-def read_options():
+def read_options(argv=None):
     parser = Parser(description="Show the weekly order in the browser.")
     add_week_options(parser)
     parser.add_argument("--past-forecasts", default="data/past_forecasts.parquet")
     parser.add_argument("--model", default=MODEL, help=f"Claude model, by default {MODEL}")
-    return parser, parser.parse_args()
+    return parser, parser.parse_args(argv)
 
 
 def stamp(path):
@@ -416,8 +417,11 @@ def show_error(week, units, forecasts):
         st.dataframe(wide.iloc[::-1].round(3))
 
 
-def show_chat(week, panel):
+def show_chat(week, panel, demo=None):
     st.subheader("Change it or ask about it")
+    if panel.problem and demo:
+        st.info("The chat is off right now. Everything else on this page works.")
+        return
     if panel.problem:
         st.info(
             f"The chat is off: {panel.problem}, then start the app again in the same terminal. "
@@ -467,21 +471,30 @@ def show_chat(week, panel):
                         panel.answer(value)
                     st.rerun()
     waiting = panel.ask is not None
+    clicked = demo.show_examples(week, disabled=waiting) if demo else None
     text = st.chat_input(
         "Answer the question above first" if waiting else "Type a change or a question",
         disabled=waiting,
+        max_chars=demo.max_chars if demo else None,
     )
+    text = text or clicked
     # A message sent while the last request was still running must not replace its question.
     if text and text.strip() and not waiting:
+        if demo and (refusal := demo.refuse(text.strip())):
+            st.warning(refusal)
+            return
         with working, st.spinner("Reading your request..."):
             panel.send(text.strip())
         st.rerun()
 
 
-def main():
+def main(argv=None, demo=None):
+    """Show the page. A `demo` adds an introduction, and decides who may still use the chat."""
     st.set_page_config("Weekly order", layout="wide")
+    if demo:
+        demo.show_intro()
     try:
-        parser, args = read_options()
+        parser, args = read_options(argv)
         for path, step in {args.data: "src.data", args.forecasts: "src.forecast"}.items():
             if stamp(path) is None:
                 raise ValueError(f"{path} not found, run python -m {step} first")
@@ -522,7 +535,7 @@ def main():
         with error:
             show_error(week, units, forecasts)
     with right:
-        show_chat(week, panel)
+        show_chat(week, panel, demo)
 
 
 if __name__ == "__main__":

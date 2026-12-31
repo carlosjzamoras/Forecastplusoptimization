@@ -136,3 +136,7 @@ The [README](../README.md) has the ones that matter most.
   is cheaper or they break the new limit.
 - **Planned costs are shown as estimates**, because they ran 5% to 10% above the real ones on
   the holdout.
+- **The public demo is the same app with made-up data.** A separate, simpler demo would show something
+  other than the project. The page says that the data is invented and gives the real results as text.
+- **The demo's daily limit is only in memory.** Keeping the count would take a database. Each restart
+  gives visitors at most another day's worth of messages, and the spend limit on the key still holds.
