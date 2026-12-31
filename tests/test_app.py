@@ -7,10 +7,10 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import src.llm
-from src import baseline
+from src import answers, baseline
 from src.agent import Conversation
 from src.backtest import daily_units, score
-from src.llm import Reply
+from src.llm import Call, Reply
 from src.plan import load_week, solve, spend_by_supplier
 from src.tracking import BASELINE, MODEL, error_by_week, item_history
 from tests.test_agent import FakeLLM, cap, forecast, least
@@ -146,6 +146,23 @@ def test_an_unfinished_request_still_gets_a_result(clean, forecasts):  # noqa: F
     steps.close()
     assert llm.answers == [("Stopped before it was finished.", True)]
     assert talk.constraints == talk.week.limits
+
+
+def test_a_file_from_the_chat_can_be_downloaded(options, tmp_path, monkeypatch):
+    monkeypatch.setattr(answers, "EXPORTS", tmp_path / "exports")
+    secret = tmp_path / "secret.csv"
+    secret.write_text("not for the chat")
+    calls = [Call("1", "export_orders", {"names": ["S2"]})]
+    page, _ = open_chat(monkeypatch, Reply(calls=calls), Reply(f"Wrote {secret}: 1 item"))
+    page.chat_input[0].set_value("send me a CSV for S2").run()
+    assert not page.exception
+    (path,) = (tmp_path / "exports").iterdir()
+    assert f"Download {path.name}" in [b.label for b in page.get("download_button")]
+    # The model can write any sentence, but not offer a file from another folder.
+    page.chat_input[0].set_value("and the other one").run()
+    assert not page.exception
+    assert "secret.csv" in shown(page)
+    assert "Download secret.csv" not in [b.label for b in page.get("download_button")]
 
 
 def test_error_is_only_shown_for_weeks_that_had_ended(clean, forecasts):  # noqa: F811
