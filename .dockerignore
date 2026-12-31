@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies, so that data or keys can't end up in the image.
+*
+!app.py
+!requirements-app.txt
+!.streamlit/config.toml
+!src/*.py
+!deploy/start.py
+!deploy/requirements-aws.txt

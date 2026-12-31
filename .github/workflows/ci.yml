@@ -49,3 +49,10 @@ jobs:
           streamlit run app.py --server.headless true --server.port 8599 -- --data data/sample/clean.parquet --forecasts data/sample/forecasts.parquet --past-forecasts data/sample/past_forecasts.parquet &
           curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8599/_stcore/health
           kill $!
+      - name: Open the app in its container on the synthetic sample
+        run: |
+          docker build -t order-app .
+          docker run -d --name app -p 8598:8501 -v "$PWD/data/sample:/app/data:ro" order-app
+          curl --silent --fail --retry 20 --retry-delay 1 --retry-all-errors http://localhost:8598/_stcore/health
+          docker exec app python -m src.plan --cap S2=60
+          docker rm -f app

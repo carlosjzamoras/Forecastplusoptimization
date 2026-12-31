@@ -1,0 +1,203 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  The order planning app. Nothing here runs by itself: deploy/app.sh starts one container when it
+  is needed. Until then only stored files cost anything.
+
+Parameters:
+  Email:
+    Type: String
+    Description: Gets a warning when a month's costs pass the budget
+  MonthlyBudget:
+    Type: Number
+    Default: 5
+    Description: Dollars a month, before credits. It only warns and doesn't stop anything.
+  # New repositories identify themselves to AWS with their names and ids, so a renamed or
+  # recreated one can't take over. The ids are in https://api.github.com/repos/OWNER/NAME.
+  GitHubRepo:
+    Type: String
+    Default: carlosjzamoras@209047599/Forecastplusoptimization@1514556822
+  Cpu:
+    Type: String
+    Default: "512"
+    Description: 1024 is one processor. 512 needs 1024 to 4096 of memory.
+  Memory:
+    Type: String
+    Default: "1024"
+    Description: Megabytes
+
+Resources:
+  # Private by default, like every new bucket.
+  Data:
+    Type: AWS::S3::Bucket
+
+  Images:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Ref AWS::StackName
+      EmptyOnDelete: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "Keep only the newest images",
+            "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 2},
+            "action": {"type": "expire"}}]}
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /${AWS::StackName}
+      RetentionInDays: 7
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Ref AWS::StackName
+
+  # No one can connect until app.sh start adds an address.
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Who can open the order planning app
+
+  # Lets AWS fetch the image and write logs.
+  StartRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # What the app itself may do: read its files and its key.
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-data-and-key
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${Data.Arn}/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Data.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/anthropic-key
+
+  App:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Ref AWS::StackName
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt StartRole.Arn
+      TaskRoleArn: !GetAtt AppRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Sub ${Images.RepositoryUri}:latest
+          Environment:
+            - {Name: DATA_BUCKET, Value: !Ref Data}
+            - {Name: KEY_PARAMETER, Value: !Sub "/${AWS::StackName}/anthropic-key"}
+            - {Name: AWS_DEFAULT_REGION, Value: !Ref AWS::Region}
+          PortMappings:
+            - ContainerPort: 8501
+          HealthCheck:
+            Command:
+              - CMD
+              - python
+              - -c
+              - import urllib.request; urllib.request.urlopen("http://localhost:8501/_stcore/health")
+            Interval: 10
+            Timeout: 5
+            Retries: 5
+            StartPeriod: 60
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: app
+
+  # GitHub Actions signs in with a short-lived token, so no AWS key is stored in GitHub.
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  PublishRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Federated: !Ref GitHub}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: publish-image
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                Resource: !GetAtt Images.Arn
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudget, Unit: USD}
+        # Credits would hide the costs until the day they run out.
+        CostTypes: {IncludeCredit: false, IncludeRefund: false}
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref Email}
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref Email}
+
+Outputs:
+  Bucket:
+    Value: !Ref Data
+  FirewallId:
+    Value: !GetAtt Firewall.GroupId
+  PublishRoleArn:
+    Value: !GetAtt PublishRole.Arn
