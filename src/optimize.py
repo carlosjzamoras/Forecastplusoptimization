@@ -261,8 +261,8 @@ def limit_values(
 
     These are the shadow prices, and zero means the limit isn't holding the plan back.
     They are per dollar of budget, supplier cap or minimum spend, per unit of capacity or
-    minimum units, per percentage point of `min_fill`, and for "floor" per unit that the floor of
-    every item is lower. Whole-unit problems have no shadow
+    minimum units, and per percentage point of `min_fill`. "floor" has a Series with the value of
+    a unit less for each item. Whole-unit problems have no shadow
     prices, so they come from the same model with fractions of a unit allowed, and are approximate.
     """
     h, order, rows = _model(
@@ -292,10 +292,12 @@ def limit_values(
     if floor is not None:
         # A floor is a bound on the order itself, so its value is that variable's dual.
         reduced = h.getSolution().col_dual
-        values["floor"] = sum(
-            max(0.0, reduced[units.index])
-            for units, least in zip(order, floor, strict=True)
-            if least > 0
+        values["floor"] = pd.Series(
+            [
+                max(0.0, reduced[units.index]) if least > 0 else 0.0
+                for units, least in zip(order, floor, strict=True)
+            ],
+            index=stock.index,
         )
     return values
 

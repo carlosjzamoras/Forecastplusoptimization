@@ -32,7 +32,11 @@ from src.plan import (
     change_text,
     check_quantile,
     clash_report,
+    count_items,
     current_costs,
+    group_name,
+    group_orders,
+    in_group,
     join_names,
     minimum_names,
     ordinal,
@@ -64,6 +68,11 @@ the change anyway.
 - A minimum order from a supplier can be in dollars or in units. An amount with a dollar sign is \
 spend, so "S3 wants a $350 minimum" is a minimum spend and needs no question. A cap or maximum \
 is not a minimum, so check which one is meant.
+- A minimum number of units for each item is set_item_min_units. The items can be all of them, one \
+supplier's, the ones whose name starts a certain way, both at once, or a single item: "all S2 items \
+at least 10 units where the item starts with FOODS_" is 10 for S2 and FOODS_. "All", "each" and \
+"every" item mean that many of each one. "S2 has a minimum of 10 units" is about the supplier \
+instead. A total for some of a supplier's items together, or dollars for each item, can't be set.
 - A percentage is only an amount for the minimum fill, the stock target, and the forecast or a \
 price of one item. For the forecast, pass on the percentage and the code does the math: 15% less \
 demand is -15, and double is 100. The request has to say whether demand goes up or down.
@@ -86,11 +95,13 @@ items together, and the stock target only for every item at the same quantile, s
 service level or quantile for one supplier or item can't be set.
 - Pass on zero, negative and very large amounts as they are. The code checks them.
 - If the supplier doesn't exist, or no tool can do what is asked, say so and say what \
-you can change. You can't set the fill of one supplier or item, limit a single item, choose an \
+you can change. You can't set the fill of one supplier or item, set a maximum for an item, choose an \
 order yourself, change the forecast or prices of a supplier, a department or all items at once, \
 or remove a limit. Typing "reset" brings back the original limits, forecasts and prices.
-- "Buy 25 more of FOODS_3_406" asks you to choose an order, which you can't do. Say so, \
-and don't show the current orders in its place.
+- "Buy 25 more of FOODS_3_406" and "order exactly 25" ask you to choose an order, which you can't \
+do. Say so, and don't show the current orders in its place. "At least 25" is a minimum.
+- A file is only written, never sent. If asked to send or email one, say that you can't, \
+and don't write it unless the user then asks for it.
 - The user confirms each change after your reply, so never say that a change was made. \
 Don't predict what it will do to the orders or the cost.
 
@@ -109,7 +120,8 @@ questions are answered after the changes.
 share of demand filled, the units and spend for each supplier, and the largest order changes, \
 each before and after. You don't see it. Refer to the report only for those figures.
 - The plan uses the selling prices in the data, assumes that a unit costs 60% of that, and counts \
-the margin on lost sales as a cost. It knows of no other price change until set_price is confirmed.
+the margin on lost sales as a cost. It knows of no other price change until set_price is confirmed. \
+How demand reacts to a price isn't modeled here.
 - Lead times, past orders, past spend, stock in earlier weeks, and product names or descriptions \
 aren't in the data at all. If asked for one, say that it isn't in the data. Never say or suggest \
 that the report or another record has it, and don't show something else in its place.
@@ -167,6 +179,19 @@ TOOLS = [
         "It is met even if that means overstock. 0 removes it.",
         supplier_id={"type": "string", "enum": list(SUPPLIERS)},
         min_units={"type": "integer", "description": "Units"},
+    ),
+    _tool(
+        "set_item_min_units",
+        "Require this week's order to have at least this many units of each item in a group, not in "
+        "total. The group is a supplier's items, the items whose name starts a certain way, or "
+        "both. It is met even if that means overstock. 0 removes it.",
+        supplier_id={"type": "string", "enum": [*SUPPLIERS, ALL]},
+        name_start={
+            "type": "string",
+            "description": "How the item's name starts, as the user gave it, such as FOODS_ or "
+            f"FOODS_3. A whole ID for a single item, or {ALL} if any name counts",
+        },
+        min_units={"type": "integer", "description": "Units of each item"},
     ),
     _tool(
         "set_forecast_change",
@@ -314,6 +339,33 @@ def _with(changes, name, value):
     return {**others, name: value} if value else others
 
 
+def read_group(supplier, start):
+    """Return a group of items as src.plan takes it, with "" for any supplier or name."""
+    if not isinstance(start, str) or not start.strip():
+        raise ValueError(f"The start of the item's name must be text, or {ALL}")
+    start = start.strip().upper().rstrip("_*")
+    return "" if supplier == ALL else supplier, "" if start == ALL.upper() else start
+
+
+def _with_group(minimums, group, least):
+    """Return the per-item minimums with one more. 0 removes those of every group inside it."""
+    if least:
+        return {**minimums, group: least}
+    supplier, start = group
+    left = {
+        other: units
+        for other, units in minimums.items()
+        if not (supplier in ("", other[0]) and other[1].startswith(start))
+    }
+    if minimums and left == minimums:
+        names = join_names([group_name(other) for other in minimums])
+        raise ValueError(
+            f"There is no minimum for only {group_name(group)}. "
+            f"The per-item minimums are for {names}"
+        )
+    return left
+
+
 def apply_calls(calls, constraints, items=()):
     """Return the constraints after every call, or raise ValueError and change none.
 
@@ -328,10 +380,14 @@ def apply_calls(calls, constraints, items=()):
         if not isinstance(arguments, dict) or set(arguments) != ARGUMENTS[call.name]:
             raise ValueError(f"{call.name} needs {', '.join(sorted(ARGUMENTS[call.name]))}")
         supplier = arguments.get("supplier_id")
-        if "supplier_id" in arguments and supplier not in SUPPLIERS:
+        any_supplier = call.name == "set_item_min_units" and supplier == ALL
+        if "supplier_id" in arguments and supplier not in SUPPLIERS and not any_supplier:
             raise ValueError(f"Unknown supplier {supplier}, use {', '.join(SUPPLIERS)}")
         item = find_name(arguments["item_id"], items) if "item_id" in arguments else None
-        key = call.name, supplier, item, arguments.get("price")
+        group = None
+        if "name_start" in arguments:
+            group = read_group(supplier, arguments["name_start"])
+        key = call.name, supplier, item, group, arguments.get("price")
         if key in seen:
             raise ValueError("The same limit was set twice in one request")
         seen.add(key)
@@ -355,6 +411,13 @@ def apply_calls(calls, constraints, items=()):
             least = _amount(arguments["min_units"], f"The minimum order for {supplier}")
             constraints = replace(
                 constraints, min_units=_with(constraints.min_units, supplier, least)
+            )
+        elif call.name == "set_item_min_units":
+            least = _amount(arguments["min_units"], f"The minimum for {group_name(group)}")
+            if least != int(least):
+                raise ValueError(f"The minimum must be in whole units, got {least:,}")
+            constraints = replace(
+                constraints, min_each=_with_group(constraints.min_each, group, int(least))
             )
         elif call.name == "set_forecast_change":
             percent = _number(arguments["percent"], f"The forecast change for {item}")
@@ -383,7 +446,8 @@ def apply_calls(calls, constraints, items=()):
     return constraints
 
 
-NAMES = re.compile(r"\b(?:S\d+|[A-Z]+_\d+_\d+)\b", re.IGNORECASE)
+# Suppliers, items, and the start of an item's name such as FOODS_ or FOODS_3.
+NAMES = re.compile(r"\b(?:S\d+|[A-Z]{3,}_(?:\d+(?:_\d+)?)?)\b", re.IGNORECASE)
 
 
 def names_left_out(text, calls):
@@ -393,14 +457,14 @@ def names_left_out(text, calls):
     about one supplier. This doesn't rely on the model, so it catches both.
     """
     used = {
-        str(name).upper()
+        str(name).upper().rstrip("_*")
         for call in calls
         for key, value in call.arguments.items()
-        if key in ("supplier_id", "item_id", "about", "names")
+        if key in ("supplier_id", "item_id", "name_start", "about", "names")
         for name in (value if isinstance(value, list) else [value])
     }
     names = dict.fromkeys(name.upper() for name in NAMES.findall(text))
-    return [name for name in names if name not in used]
+    return [name for name in names if name.rstrip("_") not in used]
 
 
 def describe_change(week, orders, old, new):
@@ -442,6 +506,25 @@ def describe_change(week, orders, old, new):
                     f"  {what} {name}, even if it means overstock: {before} -> {after} "
                     f"(the current plan has {text(used[name])})"
                 )
+    for group in dict.fromkeys([*old.min_each, *new.min_each]):
+        was, now = (limits.min_each.get(group) for limits in (old, new))
+        if was == now:
+            continue
+        before, after = (
+            "no minimum" if least is None else f"{least:,.0f} of each" for least in (was, now)
+        )
+        chosen = in_group(week, group)
+        note = f"the current plan has {orders[chosen].sum():,.0f} units of them"
+        if now is not None:
+            met = (orders[chosen] >= now).sum()
+            note = f"the current plan meets that for {met} of {count_items(chosen.sum())}"
+            if higher := (group_orders(week, new)[chosen] > now).sum():
+                note += f". Another minimum is higher for {higher} of them"
+        lines.append(
+            f"  Minimum units of each item, for {group_name(group)} "
+            f"({count_items(chosen.sum())}), even if it means overstock: "
+            f"{before} -> {after} ({note})"
+        )
     if new.quantile != old.quantile:
         before, after = (
             "none" if share is None else f"the {ordinal(share)} quantile of its demand"
@@ -515,12 +598,13 @@ def leave_out_minimums(wanted, current):
         wanted,
         min_spend=current.min_spend,
         min_units=current.min_units,
+        min_each=current.min_each,
         quantile=current.quantile,
         over={},
     )
     if minimum_names(old) != minimum_names(wanted):
         return old
-    return replace(wanted, min_spend={}, min_units={}, quantile=None, over={})
+    return replace(wanted, min_spend={}, min_units={}, min_each={}, quantile=None, over={})
 
 
 def settle_minimums(week, wanted, current, plan, show):
@@ -667,6 +751,7 @@ class Conversation:
             wanted = apply_calls(changes, self.constraints, items)
             questions = read_questions(asks, items)
             current_costs(week, wanted)  # a price can't fall to zero or below
+            group_orders(week, wanted)  # a group has to have items in this plan
         except ValueError as error:
             show(f"{error}. The plan hasn't changed.")
             return f"Rejected: {error}", True

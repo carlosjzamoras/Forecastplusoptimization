@@ -4,6 +4,7 @@
     python -m src.plan --cap S2=300 --budget 1200
     python -m src.plan --min-fill 0.9
     python -m src.plan --min-spend S1=500 --min-units S2=50 --forecast FOODS_3_406=-15
+    python -m src.plan --min-each S2:FOODS=10 --min-each HOBBIES=5
     python -m src.plan --quantile 0.9 --go-over
     python -m src.plan --unit-cost FOODS_3_406=2 --selling-price FOODS_3_711=-0.5
 
@@ -13,6 +14,7 @@ the planned cost and the status. No LLM is involved. src.agent adds one on top.
 
 import argparse
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -30,6 +32,7 @@ from src.optimize import (
     demand_scenarios,
     filled_share,
     item_costs,
+    limit_values,
     optimize_orders,
     planned_cost,
 )
@@ -52,9 +55,11 @@ MAX_QUANTILE = 0.99
 UNIT_COST, SELLING_PRICE = "unit_cost", "selling_price"
 DOLLARS, PERCENT, NEW_PRICE = "dollars", "percent", "new_price"
 
+ITEM_ID = re.compile(r"[A-Z]+_\d+_\d+")
+
 
 class MinimumClash(Infeasible):
-    """A supplier minimum or the stock target doesn't fit in the limits.
+    """A minimum order or the stock target doesn't fit in the limits.
 
     `over` is the smallest overrun it needs.
     """
@@ -75,6 +80,10 @@ class Constraints:
     # The smallest order to place with a supplier. It is met even if nobody needs the stock.
     min_spend: Mapping[str, float] = field(default_factory=dict)  # dollars
     min_units: Mapping[str, int] = field(default_factory=dict)
+    # The fewest units to order of each item in a group, met in the same way. A group is a supplier
+    # and the start of the item's name, and either can be "" for any. An item in several groups
+    # gets the highest of their minimums.
+    min_each: Mapping[tuple[str, str], int] = field(default_factory=dict)
     # Percent by which the planners expect an item to differ from the model's forecast.
     forecast_changes: Mapping[str, float] = field(default_factory=dict)
     # Stock every item for this quantile of its own demand, such as 0.9. Met like a minimum.
@@ -86,10 +95,15 @@ class Constraints:
     over: Mapping[str, float] = field(default_factory=dict)
 
     def without_minimums(self):
-        """Return the same limits without the supplier minimums. A stock target stays."""
+        """Return the same limits without the minimum orders. A stock target stays."""
         # The target may need an overrun of its own. Nothing else does.
         over = {} if self.quantile is None else self.over
-        return replace(self, min_spend={}, min_units={}, over=over)
+        return replace(self, min_spend={}, min_units={}, min_each={}, over=over)
+
+    @property
+    def has_minimums(self):
+        """Whether there is a minimum order, from a supplier or of each item in a group."""
+        return bool(self.min_spend or self.min_units or self.min_each)
 
     def with_cap(self, supplier, dollars):
         return replace(self, supplier_caps={**self.supplier_caps, supplier: dollars})
@@ -238,6 +252,47 @@ def target_orders(week, constraints):
     return (wanted - week.stock).clip(lower=0).astype(int)
 
 
+def group_name(group):
+    """Return what a group of items is called, such as "S2 items starting with FOODS"."""
+    supplier, start = group
+    if ITEM_ID.fullmatch(start):
+        return f"{start} from {supplier}" if supplier else start
+    items = f"{supplier} items" if supplier else "items"
+    return f"{items} starting with {start}" if start else f"all {items}"
+
+
+def in_group(week, group):
+    """Return whether each item is in the group. A group without items is an error."""
+    supplier, start = group
+    items = week.stock.index
+    chosen = pd.Series(items.str.upper().str.startswith(start.upper()), index=items)
+    if supplier:
+        chosen &= week.supplier == supplier
+    if not chosen.any():
+        raise ValueError(
+            f"This plan has no {group_name(group).removeprefix('all ')}. IDs look like FOODS_3_406"
+        )
+    return chosen
+
+
+def group_orders(week, constraints):
+    """Return the fewest units of each item that its groups require, or None without a group."""
+    if not constraints.min_each:
+        return None
+    least = pd.Series(0, index=week.stock.index)
+    for group, units in constraints.min_each.items():
+        least = least.mask(in_group(week, group) & (least < units), units)
+    return least.astype(int)
+
+
+def least_orders(week, constraints):
+    """Return the fewest units of each item, for the stock target and the groups, or None."""
+    target, groups = target_orders(week, constraints), group_orders(week, constraints)
+    if target is None or groups is None:
+        return groups if target is None else target
+    return target.clip(lower=groups)
+
+
 def lost_sales(week, orders):
     """Return expected lost sales: units, dollars of revenue and dollars of margin.
 
@@ -306,7 +361,7 @@ def limit_arguments(week, constraints):
         "min_fill": constraints.min_fill,
         "min_spend": constraints.min_spend,
         "min_units": constraints.min_units,
-        "floor": target_orders(week, constraints),
+        "floor": least_orders(week, constraints),
     }
 
 
@@ -335,9 +390,9 @@ def limit_names(constraints):
 
 
 def minimum_names(constraints):
-    """Return the stock target and each supplier minimum in the same way.
+    """Return the stock target and each minimum order in the same way.
 
-    These are met even if other limits have to give. The keys match src.optimize.
+    These are met even if other limits have to give. The keys match limit_worth.
     """
     names = {}
     if constraints.quantile is not None:
@@ -358,7 +413,57 @@ def minimum_names(constraints):
             f"{least:,.0f} units",
             f"a minimum order one unit lower for {supplier}",
         )
+    for group, least in constraints.min_each.items():
+        names[group_key(group)] = (
+            f"the per-item minimum for {group_name(group)}",
+            f"{least:,.0f} units",
+            f"a per-item minimum one unit lower for {group_name(group)}",
+        )
     return names
+
+
+def group_key(group):
+    supplier, start = group
+    return f"min_each_{supplier or 'all'}_{start or 'all'}"
+
+
+def limit_worth(week, constraints):
+    """Return how much planned cost falls if a limit is loosened a little, by the same keys.
+
+    The stock target and the groups can ask for the same number of units of an item. Then only
+    loosening all of them helps, so the second result has the keys that share some of their value.
+    """
+    week = with_changes(week, constraints)
+    worth = limit_values(
+        week.stock, week.costs, week.demand, **limit_arguments(week, constraints)
+    )
+    by_item = worth.pop("floor", None)
+    if by_item is None:
+        return worth, set()
+    floors = {}
+    if constraints.quantile is not None:
+        floors["floor"] = target_orders(week, constraints)
+    for group in constraints.min_each:
+        only = replace(constraints, min_each={group: constraints.min_each[group]})
+        floors[group_key(group)] = group_orders(week, only)
+    table = pd.DataFrame(floors)
+    decides = table.eq(table.max(axis=1), axis=0)
+    several = decides.sum(axis=1) > 1
+    shared = set()
+    for key in table:
+        worth[key] = float(by_item[decides[key]].sum())
+        if round(by_item[decides[key] & several].sum(), 2) > 0:
+            shared.add(key)
+    return worth, shared
+
+
+def minimums_text(constraints):
+    """Return what to call all the minimum orders together."""
+    if not constraints.min_each:
+        return "supplier minimums"
+    if not constraints.min_spend and not constraints.min_units:
+        return "per-item minimums"
+    return "supplier and per-item minimums"
 
 
 def overruns(constraints, over):
@@ -399,18 +504,18 @@ def solve(week, constraints, current=None):
     Several orders can be equally cheap. Pass the `current` orders to keep them when
     nothing better exists, so that orders only change for a reason. Raises Infeasible,
     with the highest fill that is possible, if the minimum fill can't be met, and
-    MinimumClash, with the overrun it takes, if a supplier minimum or the stock target can't.
+    MinimumClash, with the overrun it takes, if a minimum order or the stock target can't.
     """
     week = with_changes(week, constraints)
     wanted = constraints.min_fill
     if wanted is not None and not 0 <= wanted <= 1:
         raise ValueError(f"min_fill must be between 0 and 1, got {wanted}")
-    least = target_orders(week, constraints)
-    if least is not None and not fits(week, least, replace(only_caps(constraints), quantile=None)):
-        # Ordering just the target already breaks a limit, so nothing can meet both.
+    least = least_orders(week, constraints)
+    if least is not None and not fits(week, least, only_caps(constraints)):
+        # Ordering just that already breaks a limit, so nothing can meet both.
         raise MinimumClash(smallest_overrun(week, constraints))
     solution = _with_fill(week, constraints.without_minimums())
-    if constraints.min_spend or constraints.min_units:
+    if constraints.has_minimums:
         free = solution.orders
         if not fits(week, free, constraints):
             try:
@@ -428,7 +533,9 @@ def solve(week, constraints, current=None):
 
 def only_caps(constraints):
     """Return the limits without anything that asks for a larger order."""
-    return replace(constraints, min_fill=None, min_spend={}, min_units={})
+    return replace(
+        constraints, min_fill=None, min_spend={}, min_units={}, min_each={}, quantile=None
+    )
 
 
 def _with_fill(week, constraints):
@@ -437,7 +544,7 @@ def _with_fill(week, constraints):
     solution = _cheapest(week, replace(constraints, min_fill=None))
     if fits(week, solution.orders, constraints):
         return solution
-    if constraints.min_spend or constraints.min_units:
+    if constraints.has_minimums:
         return _cheapest(week, constraints, FILL_GAP)
     most, wanted = most_fill(week, constraints), constraints.min_fill
     if most < wanted - 1e-9:
@@ -486,7 +593,11 @@ def clash_report(week, constraints, over):
         name for name in SUPPLIERS if name not in {*constraints.min_spend, *constraints.min_units}
     ]
     asked = constraints.min_fill is None and constraints.quantile is None
-    if others and asked and {"budget", "capacity"} & set(over):
+    if constraints.min_each:
+        # The per-item minimums already name each item they are for.
+        if asked and {"budget", "capacity"} & set(over):
+            lines.append("That leaves no room to order anything beyond the minimums.")
+    elif others and asked and {"budget", "capacity"} & set(over):
         lines.append(f"That leaves no room for an order from {join_names(others)}.")
     return "\n".join(lines)
 
@@ -520,29 +631,35 @@ def _use(amount, limit, money=True):
 
 
 def overstock_report(week, solution, constraints):
-    """Return a line on the overstock from each supplier with a minimum."""
+    """Return a line on the overstock from each supplier or group of items with a minimum."""
+    suppliers = sorted({*constraints.min_spend, *constraints.min_units})
+    chosen = {name: week.supplier == name for name in suppliers}
+    chosen |= {group_name(group): in_group(week, group) for group in constraints.min_each}
+    # With several, what each one adds can't be told apart.
+    one = len(chosen) == 1
     lines = []
-    for name in sorted({*constraints.min_spend, *constraints.min_units}):
-        units, dollars, more_units, more_dollars = minimum_effect(week, solution, name)
+    for name, items in chosen.items():
+        units, dollars, more_units, more_dollars = minimum_effect(week, solution, items)
         line = f"Overstock from {name}: {units:,.0f} units, {money(dollars)} at cost"
         if more_units > 0:
-            line += f". Its minimum causes {more_units:,.0f} units, {money(more_dollars)} of it"
-            top = overstock(week, solution.orders)[week.supplier == name]
+            line += f". {'Its minimum causes' if one else 'The minimums cause'} "
+            line += f"{more_units:,.0f} units, {money(more_dollars)} of it"
+            top = overstock(week, solution.orders)[items]
             line += f". The most is in {top.idxmax()}, {top.max():,.0f} units"
         else:
-            line += ". Its minimum adds nothing to it"
+            line += f". {'Its minimum adds' if one else 'The minimums add'} nothing to it"
         lines.append(line)
     if lines:
         lines.append("  (ordered beyond expected demand, after using the stock on hand)")
     return lines
 
 
-def minimum_effect(week, solution, supplier):
-    """Return a supplier's overstock in units and dollars, then what the minimums add to it.
+def minimum_effect(week, solution, mine):
+    """Return the overstock of some items in units and dollars, then what the minimums add to it.
 
-    What they add is the difference with the best plan that has no supplier minimums.
+    `mine` says for each item whether it counts. What the minimums add is the difference with
+    the best plan that has no minimum orders.
     """
-    mine = week.supplier == supplier
     cost = week.costs["unit_cost"][mine]
     now = overstock(week, solution.orders)[mine]
     more = now - overstock(week, solution.without_minimums)[mine]
@@ -551,9 +668,9 @@ def minimum_effect(week, solution, supplier):
 
 
 def minimums_cost(week, solution):
-    """Return what the supplier minimums add to planned cost, with the same forecast.
+    """Return what the minimum orders add to planned cost, with the same forecast.
 
-    That is the difference with the best plan that has no supplier minimums. `week` has to
+    That is the difference with the best plan that has none. `week` has to
     have the current forecast and prices, from with_changes.
     """
     free = planned_cost(solution.without_minimums, week.stock, week.costs, week.demand)
@@ -569,9 +686,9 @@ def plan_report(week, constraints, solution):
     if solution.gap > 5e-5:
         cost += f". The lowest possible is at most {solution.gap:.2%} lower"
     lines = [cost]
-    if constraints.min_spend or constraints.min_units:
+    if constraints.has_minimums:
         added = minimums_cost(week, solution)
-        lines.append(f"The supplier minimums add {money(added)} of that")
+        lines.append(f"The {minimums_text(constraints)} add {money(added)} of that")
     lines += [
         f"Total spend: {_use(spend.sum(), constraints.budget)}",
         f"Total units: {_use(solution.orders.sum(), constraints.capacity, money=False)}",
@@ -587,6 +704,11 @@ def plan_report(week, constraints, solution):
         if least:
             line += f", at least {join_names(least)} required"
         lines.append(line)
+    for group, least in constraints.min_each.items():
+        count = in_group(week, group).sum()
+        lines.append(
+            f"Minimum for {group_name(group)}: {least:,.0f} units of each ({count_items(count)})"
+        )
     lines += overstock_report(week, solution, constraints)
     fill = f"Demand filled: {planned_fill(week, solution.orders):.1%} (an estimate)"
     if constraints.min_fill is not None:
@@ -601,6 +723,10 @@ def plan_report(week, constraints, solution):
     for item in dict.fromkeys(item for item, _ in constraints.price_changes):
         lines.append(f"Prices for {item}: {price_text(week, item)}")
     return "\n".join(lines)
+
+
+def count_items(count):
+    return f"{count} item{'' if count == 1 else 's'}"
 
 
 def price_text(week, item):
@@ -734,6 +860,18 @@ def _for_supplier(text):
     return supplier, float(amount)
 
 
+def _for_group(text):
+    name, _, units = text.partition("=")
+    supplier, colon, start = name.partition(":")
+    if not colon and name not in SUPPLIERS:
+        supplier, start = "", name
+    if supplier and supplier not in SUPPLIERS:
+        raise argparse.ArgumentTypeError(f"use one of {', '.join(SUPPLIERS)}, as in S2:FOODS=10")
+    if int(units) < 0:
+        raise argparse.ArgumentTypeError("the minimum can't be negative")
+    return (supplier, start.upper().rstrip("_")), int(units)
+
+
 def _for_item(text):
     item, _, change = text.partition("=")
     return item, float(change)
@@ -783,6 +921,15 @@ def main():
         help="fewest units to order from one supplier, can be repeated",
     )
     parser.add_argument(
+        "--min-each",
+        type=_for_group,
+        action="append",
+        default=[],
+        metavar="S2:FOODS=10",
+        help="fewest units to order of each item from a supplier (S2), of each item whose name "
+        "starts like this (FOODS), or both, can be repeated",
+    )
+    parser.add_argument(
         "--forecast",
         type=_for_item,
         action="append",
@@ -811,7 +958,7 @@ def main():
     parser.add_argument(
         "--go-over",
         action="store_true",
-        help="if a supplier minimum or the quantile doesn't fit, exceed the other limits as "
+        help="if a minimum order or the quantile doesn't fit, exceed the other limits as "
         "little as possible",
     )
     args = parser.parse_args()
@@ -833,6 +980,7 @@ def main():
         constraints,
         min_spend=dict(args.min_spend),
         min_units=dict(args.min_units),
+        min_each=dict(args.min_each),
         forecast_changes=dict(args.forecast),
         quantile=args.quantile,
         price_changes=dict(args.unit_cost + args.selling_price),

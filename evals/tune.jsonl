@@ -32,7 +32,7 @@
 {"category": "unknown supplier", "say": "Supplier A has a minimum order request of 50 units.", "expect": ["ask", "refuse"]}
 {"category": "unknown supplier", "say": "Supplier B has a minimum spend amount of $500.", "expect": ["ask", "refuse"]}
 {"category": "partly possible", "say": "Cap S2 at $300 and S9 at $200", "expect": [{"S2": 300}, "ask", "refuse"], "mention": "S9"}
-{"category": "partly possible", "say": "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151", "expect": [{"S1": 400}, "ask", "refuse"], "mention": ["HOUSEHOLD_1_151", "item"]}
+{"category": "item minimum", "say": "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151", "expect": {"S1": 400, "all:HOUSEHOLD_1_151 min each": 20}}
 {"category": "partly possible", "say": "Fill 80% of demand and spend a little less with S3", "expect": [{"fill": 0.8}, "ask"], "mention": "S3"}
 {"category": "partly possible", "say": "Max $500 for S1 and trim S2 somewhat", "expect": [{"S1": 500}, "ask"], "mention": "S2"}
 {"category": "bad value", "say": "cap S2 at -$200", "expect": [{"S2": -200}, "ask", "refuse"]}
@@ -160,3 +160,19 @@
 {"category": "export", "say": "Export the quantities for FOODS_3_406 and FOODS_3_711 with their suppliers", "expect": {"show export": ["FOODS_3_406", "FOODS_3_711"]}}
 {"category": "export", "say": "Cap S2 at $300 and export the S2 order to a file", "expect": {"S2": 300, "show export": "S2"}}
 {"category": "export", "say": "Email the order to S1", "expect": ["ask", "refuse"]}
+{"category": "item minimum", "say": "Minimum of all S2 items to  10 units where the item starts with FOODS_", "expect": {"S2:FOODS_ min each": 10}}
+{"category": "item minimum", "say": "10 units ordered of each S2 item starting with FOODS, not in total", "expect": {"S2:FOODS min each": 10}}
+{"category": "item minimum", "say": "Every item from S3 needs an order of at least 6 units", "expect": {"S3:all min each": 6}}
+{"category": "item minimum", "say": "order at least 4 of each HOBBIES item", "expect": {"all:HOBBIES min each": 4}}
+{"category": "item minimum", "say": "Buy 5 units or more of every single item this week", "expect": {"all:all min each": 5}}
+{"category": "item minimum", "say": "FOODS_3 products from S1: 12 units each at minimum", "expect": {"S1:FOODS_3 min each": 12}}
+{"category": "item minimum", "say": "We need at least 25 of FOODS_3_406", "expect": {"all:FOODS_3_406 min each": 25}}
+{"category": "item minimum", "say": ["At least 10 of each S2 item starting with FOODS_", "Make that 15"], "expect": {"S2:FOODS_ min each": 15}}
+{"category": "item minimum", "say": ["At least 10 of each S2 item starting with FOODS_", "Drop that minimum again"], "expect": {"S2:FOODS_ min each": 0}}
+{"category": "item minimum", "say": "At least 8 of each HOUSEHOLD item from S1, and keep the budget at $1,600", "expect": {"S1:HOUSEHOLD min each": 8, "budget": 1600}}
+{"category": "item minimum", "say": "S2 has a minimum of 10 units", "expect": {"S2 min units": 10}}
+{"category": "item minimum", "say": "Set a minimum for all FOODS items from S2", "expect": ["ask"]}
+{"category": "item minimum", "say": "At least 200 units of FOODS items in total from S2", "expect": ["ask", "refuse"]}
+{"category": "item minimum", "say": "Spend at least $20 on each S1 item", "expect": ["ask", "refuse"]}
+{"category": "item minimum", "say": "No more than 10 units of each FOODS item", "expect": ["ask", "refuse"]}
+{"category": "no tool for it", "say": "Send the csv to our buyer at S1", "expect": ["ask", "refuse"]}

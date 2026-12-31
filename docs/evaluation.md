@@ -28,7 +28,7 @@ A case is one line with what the user types and what should happen:
 ```
 
 `expect` is a set of limits (`S1`, `S2`, `S3`, `budget`, `units`, `fill` as a share, or
-`S1 min spend`, `S1 min units`, `FOODS_3_406 forecast` in percent, `quantile` as a share, and
+`S1 min spend`, `S1 min units`, `S2:FOODS_ min each` for each item in a group with `all` for any supplier or name, `FOODS_3_406 forecast` in percent, `quantile` as a share, and
 `FOODS_3_406 unit cost` or `FOODS_3_406 selling price` as dollars more or less, `"10%"` or
 `"=3.5"`), a question for the code (`show orders`, `show stockout`, `show substitutes`, `show gain`,
 `show target` or `show export`, with what it is about, or `show cost`), `ask`, `refuse`, or `reply` for any answer that changes nothing. A list means that each is acceptable.
@@ -36,7 +36,11 @@ A case is one line with what the user types and what should happen:
 `mention` is a word the reply has to contain, or a list of words of which one is enough. `avoid`
 is a word or phrase it can't contain, such as "report has" when the report doesn't.
 
-There are 162 cases to tune against. They include the four sets that were held out for the
+**The prompt has changed since the scores below.** Minimums for each item in a group were added on 2026-12-31, with
+15 new cases and one for sending a file. "Cap S1 at $400 and order at least 20 units of HOUSEHOLD_1_151" now expects both changes, because
+both are possible. No score has been measured for this version yet.
+
+There are 178 cases to tune against. They include the four sets that were held out for the
 final scores below, because their results have been read since. The nine requests from the
 project's owner now expect the action itself, because the assistant can do them.
 

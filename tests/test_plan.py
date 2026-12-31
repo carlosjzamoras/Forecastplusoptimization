@@ -195,7 +195,7 @@ def test_a_minimum_is_met_and_its_overstock_is_called_out():
     assert spend_by_supplier(week, after.orders)["S1"] >= dollars - 1e-6
     assert after.expected_cost > before.expected_cost
     assert after.without_minimums.equals(before.orders)
-    units, cost, more_units, more_cost = minimum_effect(week, after, "S1")
+    units, cost, more_units, more_cost = minimum_effect(week, after, week.supplier == "S1")
     assert 0 < more_units <= units
     assert 0 < more_cost <= cost
     report = change_report(week, before, after, limits)
