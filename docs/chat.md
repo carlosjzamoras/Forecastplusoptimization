@@ -116,6 +116,18 @@ are in it, so a group that is too wide shows before anything is solved.
   the old one.
 - 0 removes the minimum of that group and of any narrower one inside it.
 
+Real M5 data, the week from 2016-05-15, with at least 10 units of each S2 item starting with FOODS (17 items):
+
+| | Before | After |
+| --- | --- | --- |
+| Planned cost | $362.61 | $405.03 |
+| Units from S2 | 449 | 495 |
+| Spend with S2 | $684.28 | $755.61 |
+| Demand filled | 75.4% | 73.3% |
+
+It fits in the budget, which was already used up, so S1 and S3 get less. The minimum causes 47 units of overstock, worth
+$86.41 at cost.
+
 There is no maximum for an item, no total for part of a supplier's items, and no minimum in dollars for each item.
 
 ### Forecast changes

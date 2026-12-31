@@ -27,7 +27,7 @@ On the real M5 data:
   has none. [Details](docs/ordering.md)
 - **The chat reads 23 of 24 held-out requests correctly** in all three tries, and none of the 72 runs led
   to a wrong change. The author of the prompt wrote those 24, which makes them weaker
-  evidence than requests from someone else. Minimums for groups of items were added later and aren't scored yet. [Details](docs/evaluation.md)
+  evidence than requests from someone else. Minimums for groups of items came later. That version got all 178 tuning cases right, but has no held-out score yet. [Details](docs/evaluation.md)
 
 ## Set it up
 
